@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+case "${1:-}" in
+    --nested)
+        if [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+            printf '%s\n' 'Run --nested from an existing Wayland or X11 session.' >&2
+            exit 2
+        fi
+        ;;
+    --native)
+        if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
+            printf '%s\n' 'Run --native from a text console (TTY). Use --nested in the desktop.' >&2
+            exit 2
+        fi
+        ;;
+    *)
+        printf 'Usage: %s --nested | --native\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$#" -ne 1 ]; then
+    printf 'Usage: %s --nested | --native\n' "$0" >&2
+    exit 2
+fi
+
+for program in river dbus-run-session dbus-update-activation-environment; do
+    if ! command -v "$program" >/dev/null 2>&1; then
+        printf 'Required command is missing: %s\n' "$program" >&2
+        exit 1
+    fi
+done
+wm=${NEXTWM_EXECUTABLE:-}
+if [ -z "$wm" ]; then
+    cargo build --locked --release --manifest-path "$project_dir/Cargo.toml" --target-dir "$project_dir/target"
+    wm="$project_dir/target/release/project-workspace-wm"
+fi
+if [ ! -x "$wm" ]; then
+    printf 'Window manager binary is not executable: %s\n' "$wm" >&2
+    exit 1
+fi
+
+export XDG_CURRENT_DESKTOP=ProjectWorkspaceWM
+export XDG_SESSION_DESKTOP=project-workspace-wm
+export XDG_SESSION_TYPE=wayland
+export NEXTWM_EXECUTABLE="$wm"
+
+set --
+if ! command -v Xwayland >/dev/null 2>&1; then
+    set -- -no-xwayland
+    export NEXTWM_NO_XWAYLAND=1
+fi
+
+# D-Bus-activated apps need the display River assigned to this session.
+exec dbus-run-session -- river "$@" -c '
+    if [ "${NEXTWM_NO_XWAYLAND:-0}" -eq 1 ]; then
+        export DISPLAY=
+    fi
+    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP &&
+        exec "$NEXTWM_EXECUTABLE"
+'
