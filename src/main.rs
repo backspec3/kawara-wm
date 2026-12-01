@@ -252,6 +252,14 @@ struct Drag {
     output: ObjectId,
     origin: Point,
     resize: Option<Resize>,
+    /// Set when a tiled window is dragged to trade places with another tile.
+    swap: Option<SwapDrag>,
+}
+
+struct SwapDrag {
+    /// Global pointer position when the drag started.
+    start: Point,
+    delta: Point,
 }
 
 struct Resize {
@@ -2066,28 +2074,42 @@ impl Wm {
             .values()
             .filter_map(|(_, state)| state.drag.as_ref().map(|drag| drag.window.clone()))
             .collect();
+        let mut drops = Vec::new();
         for (seat, state) in self.seats.values_mut() {
             let released = std::mem::take(&mut state.released_drag);
             if let Some(drag) = &mut state.drag {
-                let still_on_output = self.windows.get(&drag.window).is_some_and(|window| {
+                let still_valid = self.windows.get(&drag.window).is_some_and(|window| {
                     window.project == self.active_project
-                        && window.output.as_ref() == Some(&drag.output)
-                        && (window.parent.is_some() || window.floating)
                         && !window.maximized
                         && !window.fullscreen
+                        && if drag.swap.is_some() {
+                            matches!(window.arrangement, Arrangement::Tiled(_))
+                        } else {
+                            window.output.as_ref() == Some(&drag.output)
+                                && (window.parent.is_some() || window.floating)
+                        }
                 });
                 if let Some(resize) = &mut drag.resize {
                     if let Some(window) = self.windows.get_mut(&drag.window) {
-                        if still_on_output {
+                        if still_valid {
                             resize.update(window, drag.origin);
                         }
-                        if released || !still_on_output {
+                        if released || !still_valid {
                             window.handle.inform_resize_end();
                         }
                     }
                 }
-                if released || !still_on_output {
+                if released || !still_valid {
                     seat.op_end();
+                    if let Some(swap) = drag.swap.as_ref().filter(|_| released && still_valid) {
+                        drops.push((
+                            drag.window.clone(),
+                            (
+                                swap.start.0.saturating_add(swap.delta.0),
+                                swap.start.1.saturating_add(swap.delta.1),
+                            ),
+                        ));
+                    }
                     occupied.remove(&drag.window);
                     state.drag = None;
                 }
@@ -2098,6 +2120,64 @@ impl Wm {
             };
             let id = pending.window;
             if state.drag.is_some() || occupied.contains(&id) {
+                continue;
+            }
+            // Moving a tiled window rearranges the tiles instead of floating it. A maximized
+            // window is restored to its tile first, as in other desktops.
+            let tiled = self
+                .windows
+                .get_mut(&id)
+                .and_then(|window| match window.arrangement {
+                    Arrangement::Tiled(tile) | Arrangement::Maximized(tile)
+                        if window.parent.is_none()
+                            && !window.floating
+                            && !window.fullscreen
+                            && window.project == self.active_project
+                            && pending.edges.is_none() =>
+                    {
+                        if window.maximized {
+                            window.maximized = false;
+                            window.handle.inform_unmaximized();
+                        }
+                        Some(tile)
+                    }
+                    _ => None,
+                });
+            if debug_enabled() {
+                log!(
+                    "drag {:?}: tiled {:?} edges {:?}",
+                    self.windows.get(&id).and_then(|w| w.app_id.clone()),
+                    tiled,
+                    pending.edges
+                );
+            }
+            if let Some(tile) = tiled {
+                let window = self.windows.get_mut(&id).unwrap();
+                let Some((output, geometry)) = self
+                    .outputs
+                    .iter()
+                    .find(|(known, _)| Some(known) == window.output.as_ref())
+                else {
+                    continue;
+                };
+                let center = geometry.position_at((
+                    tile.offset.0 + tile.size.0 / 2,
+                    tile.offset.1 + tile.size.1 / 2,
+                ));
+                window.offset = tile.offset;
+                seat.op_start_pointer();
+                occupied.insert(id.clone());
+                state.drag = Some(Drag {
+                    window: id,
+                    output: output.clone(),
+                    origin: tile.offset,
+                    resize: None,
+                    swap: Some(SwapDrag {
+                        start: state.pointer.unwrap_or(center),
+                        delta: (0, 0),
+                    }),
+                });
+                self.restack = true;
                 continue;
             }
             if pending.float_tiled {
@@ -2155,8 +2235,49 @@ impl Wm {
                 output: output.clone(),
                 origin: window.offset,
                 resize,
+                swap: None,
             });
         }
+        for (id, point) in drops {
+            self.drop_tile(&id, point);
+        }
+    }
+
+    /// Finishes dragging a tiled window: trade places with the tile under the pointer, or
+    /// move to the output under the pointer.
+    fn drop_tile(&mut self, id: &ObjectId, point: Point) {
+        if debug_enabled() {
+            log!("drop at {point:?}");
+        }
+        let inside = |tile: Tile| {
+            point.0 >= tile.offset.0
+                && point.1 >= tile.offset.1
+                && point.0 < tile.offset.0.saturating_add(tile.size.0)
+                && point.1 < tile.offset.1.saturating_add(tile.size.1)
+        };
+        let target = self.visible_roots().into_iter().find(|other| {
+            other != id
+                && matches!(self.windows[other].arrangement, Arrangement::Tiled(_))
+                && self.global_rect(other).is_some_and(inside)
+        });
+        if let Some(target) = target {
+            self.swap_windows(id, &target);
+        } else if let Some(output) = self
+            .outputs
+            .iter()
+            .find(|(_, output)| output.contains(point))
+            .map(|(known, _)| known.clone())
+            .filter(|output| self.windows[id].output.as_ref() != Some(output))
+        {
+            for member in self.family(id) {
+                self.windows.get_mut(&member).unwrap().output = Some(output.clone());
+            }
+            let window = self.windows.get_mut(id).unwrap();
+            window.slot = None;
+            window.order = self.next_window_order;
+            self.next_window_order += 1;
+        }
+        self.restack = true;
     }
 
     fn install_bindings(&mut self, qh: &QueueHandle<Self>) {
@@ -2360,6 +2481,7 @@ impl Wm {
                         window.show(true);
                         continue;
                     }
+                    Arrangement::Tiled(tile) if dragging => (window.offset, tile.size),
                     Arrangement::Tiled(tile) | Arrangement::Maximized(tile) => {
                         (tile.offset, tile.size)
                     }
@@ -2836,6 +2958,12 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                 }
             }
             river_window_v1::Event::PointerMoveRequested { seat } => {
+                if debug_enabled() {
+                    log!(
+                        "move requested by {:?}",
+                        wm.windows.get(&window.id()).and_then(|w| w.app_id.clone())
+                    );
+                }
                 if let Some((_, state)) = wm
                     .seats
                     .get_mut(&seat.id())
@@ -2925,6 +3053,9 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
             Event::PointerPosition { x, y } => state.pointer = Some((x, y)),
             Event::OpDelta { dx, dy } => {
                 if let Some(drag) = state.drag.as_mut().filter(|_| !state.released_drag) {
+                    if let Some(swap) = &mut drag.swap {
+                        swap.delta = (dx, dy);
+                    }
                     if let Some(resize) = &mut drag.resize {
                         resize.delta = (dx, dy);
                     } else if let Some(window) = wm.windows.get_mut(&drag.window) {
