@@ -11,6 +11,7 @@ usage() {
     exit 2
 }
 [ "$#" -eq 1 ] || usage
+mode=$1
 
 case "$1" in
     --nested)
@@ -31,7 +32,20 @@ case "$1" in
     *) usage ;;
 esac
 
-for program in river dbus-run-session dbus-update-activation-environment; do
+# A real login keeps the systemd user bus so that podman, systemctl --user, portals and the
+# keyring keep working. Nested sessions get a private bus so they do not fight the host
+# desktop over the notification and tray names.
+user_bus="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/bus"
+if [ "$mode" != --nested ] && [ -S "$user_bus" ]; then
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$user_bus"
+    export KAWARAWM_SHARED_BUS=1
+    bus_wrapper=
+else
+    export KAWARAWM_SHARED_BUS=0
+    bus_wrapper=dbus-run-session
+fi
+
+for program in river ${bus_wrapper} dbus-update-activation-environment; do
     if ! command -v "$program" >/dev/null 2>&1; then
         printf 'Required command is missing: %s\n' "$program" >&2
         exit 1
@@ -110,7 +124,7 @@ fi
 
 # River keeps every window while the window manager restarts, so a crash only costs a
 # moment. KawaraWM exits with status 0 when the session ends on purpose.
-exec dbus-run-session -- river "$@" -c '
+exec ${bus_wrapper:+$bus_wrapper --} river "$@" -c '
     if [ "${KAWARAWM_NO_XWAYLAND:-0}" -eq 1 ]; then
         export DISPLAY=
     fi
@@ -118,8 +132,10 @@ exec dbus-run-session -- river "$@" -c '
         set -- GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS
         XDG_CONFIG_HOME="$KAWARAWM_IME_CONFIG" fcitx5 --disable=ibus &
     fi
-    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CONFIG_DIRS LANG LC_ALL LC_MESSAGES LANGUAGE MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM "$@"
-    systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS 2>/dev/null || true
+    # On the shared systemd user bus, also tell systemd so activated services see Wayland.
+    systemd_flag=
+    [ "${KAWARAWM_SHARED_BUS:-0}" = 1 ] && systemd_flag=--systemd
+    dbus-update-activation-environment $systemd_flag WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CONFIG_DIRS LANG LC_ALL LC_MESSAGES LANGUAGE MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM "$@"
     crashes=0
     while :; do
         started=$(date +%s)
