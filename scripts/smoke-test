@@ -59,6 +59,14 @@ fail() {
     exit 1
 }
 pass() { echo "smoke-test: ok: $*"; }
+# The KawaraWM started by this test, never the one running the user's own session.
+own_wm() {
+    for pid in $(pgrep -x kawara-wm); do
+        if { tr '\0' '\n' < "/proc/$pid/environ"; } 2>/dev/null | grep -qxF "XDG_RUNTIME_DIR=$work"; then
+            echo "$pid"
+        fi
+    done | tail -n 1
+}
 wait_for() {
     # wait_for <pattern> <message>
     i=0
@@ -141,12 +149,12 @@ fi
 
 # Crash the window manager and make sure it comes back with the windows in place.
 before=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
-wm_pid=$(pgrep -n -x kawara-wm || true)
+wm_pid=$(own_wm)
 [ -n "$wm_pid" ] || fail "KawaraWM is not running"
 kill -ABRT "$wm_pid"
 wait_for "restarted; windows keep their projects" "KawaraWM was not restarted after a crash"
 sleep 2
-pgrep -x kawara-wm >/dev/null || fail "the restarted KawaraWM exited"
+[ -n "$(own_wm)" ] || fail "the restarted KawaraWM exited"
 if command -v foot >/dev/null 2>&1; then
     after=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
     [ "$after" -gt "$before" ] || fail "windows did not keep their projects after the restart"
