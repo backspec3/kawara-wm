@@ -124,11 +124,11 @@ if command -v foot >/dev/null 2>&1; then
     foot --app-id smoke-b sleep 60 >/dev/null 2>&1 &
     foot --app-id smoke-floating sleep 60 >/dev/null 2>&1 &
     foot --app-id smoke-elsewhere sleep 60 >/dev/null 2>&1 &
-    wait_for 'arrange "smoke-a" project 1 -> Tiled' "smoke-a was not tiled"
-    wait_for 'arrange "smoke-b" project 1 -> Tiled' "smoke-b was not tiled"
-    wait_for 'arrange "smoke-elsewhere" project 3 -> Tiled' "the project rule was not applied"
+    wait_for 'arrange "smoke-a" .* project 1 -> Tiled' "smoke-a was not tiled"
+    wait_for 'arrange "smoke-b" .* project 1 -> Tiled' "smoke-b was not tiled"
+    wait_for 'arrange "smoke-elsewhere" .* project 3 -> Tiled' "the project rule was not applied"
     sleep 1
-    if grep -q 'arrange "smoke-floating" project 1 -> Tiled' "$log"; then
+    if grep -q 'arrange "smoke-floating" .* project 1 -> Tiled' "$log"; then
         fail "the floating rule was not applied"
     fi
     pass "windows tiled, floating and project rules applied"
@@ -148,7 +148,7 @@ if command -v grim >/dev/null 2>&1; then
 fi
 
 # Crash the window manager and make sure it comes back with the windows in place.
-before=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
+before=$(grep -c 'arrange "smoke-elsewhere" .* project 3' "$log" || true)
 wm_pid=$(own_wm)
 [ -n "$wm_pid" ] || fail "KawaraWM is not running"
 kill -ABRT "$wm_pid"
@@ -156,7 +156,7 @@ wait_for "restarted; windows keep their projects" "KawaraWM was not restarted af
 sleep 2
 [ -n "$(own_wm)" ] || fail "the restarted KawaraWM exited"
 if command -v foot >/dev/null 2>&1; then
-    after=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
+    after=$(grep -c 'arrange "smoke-elsewhere" .* project 3' "$log" || true)
     [ "$after" -gt "$before" ] || fail "windows did not keep their projects after the restart"
 fi
 pass "KawaraWM restarted after a simulated crash and kept window projects"

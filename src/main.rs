@@ -129,6 +129,8 @@ struct Window {
     maximized: bool,
     fullscreen: bool,
     floating: bool,
+    /// Whether the window has been shown at a real size yet.
+    mapped: bool,
     arrangement: Arrangement,
     rendered_clip: Clip,
     focused_border: bool,
@@ -1279,8 +1281,9 @@ impl Wm {
             }
             if debug_enabled() {
                 log!(
-                    "arrange {:?} project {} -> {:?}",
+                    "arrange {:?} {:?} project {} -> {:?}",
                     window.app_id.as_deref().unwrap_or("?"),
+                    window.title,
                     window.project + 1,
                     arrangement
                 );
@@ -2809,6 +2812,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         fullscreen: false,
                         maximized: false,
                         floating: false,
+                        mapped: false,
                         arrangement: Arrangement::Floating,
                         rendered_clip: (0, 0, 0, 0),
                         focused_border: false,
@@ -2946,6 +2950,7 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
             river_window_v1::Event::Dimensions { width, height } => {
                 if let Some(state) = wm.windows.get_mut(&window.id()) {
                     state.dimensions = (width, height);
+                    state.mapped |= width > 0 && height > 0;
                     if state.arrangement == Arrangement::Floating {
                         state.floating_dimensions = state.dimensions;
                     }
@@ -2999,9 +3004,21 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                     });
                 }
             }
-            river_window_v1::Event::MaximizeRequested => wm
-                .window_requests
-                .push((window.id(), WindowRequest::Maximize(true))),
+            river_window_v1::Event::MaximizeRequested => {
+                // Apps that remember being maximized ask for it before their first frame.
+                // Honouring that would cover the other tiles, so a window joins the tiling
+                // first; later requests, such as a title bar double click, still maximize.
+                let mapped = wm
+                    .windows
+                    .get(&window.id())
+                    .is_some_and(|state| state.mapped);
+                if mapped {
+                    wm.window_requests
+                        .push((window.id(), WindowRequest::Maximize(true)));
+                } else if debug_enabled() {
+                    log!("ignored a maximize request before the window was shown");
+                }
+            }
             river_window_v1::Event::UnmaximizeRequested => wm
                 .window_requests
                 .push((window.id(), WindowRequest::Maximize(false))),
