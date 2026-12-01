@@ -36,15 +36,15 @@ done
 wm=${NEXTWM_EXECUTABLE:-}
 if [ -z "$wm" ]; then
     cargo build --locked --release --manifest-path "$project_dir/Cargo.toml" --target-dir "$project_dir/target"
-    wm="$project_dir/target/release/project-workspace-wm"
+    wm="$project_dir/target/release/kawara-wm"
 fi
 if [ ! -x "$wm" ]; then
     printf 'Window manager binary is not executable: %s\n' "$wm" >&2
     exit 1
 fi
 
-export XDG_CURRENT_DESKTOP=ProjectWorkspaceWM
-export XDG_SESSION_DESKTOP=project-workspace-wm
+export XDG_CURRENT_DESKTOP=KawaraWM
+export XDG_SESSION_DESKTOP=kawara-wm
 export XDG_SESSION_TYPE=wayland
 export NEXTWM_EXECUTABLE="$wm"
 

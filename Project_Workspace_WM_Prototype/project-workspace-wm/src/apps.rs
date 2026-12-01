@@ -11,6 +11,8 @@ use std::{
 
 pub struct App {
     pub name: String,
+    pub id: Option<String>,
+    window_class: Option<String>,
     name_key: String,
     search: String,
     desktop_file: Option<PathBuf>,
@@ -33,8 +35,16 @@ fn executable(program: &OsStr) -> bool {
 }
 
 pub fn catalog() -> Vec<App> {
+    entries(false)
+}
+
+pub fn session_catalog() -> Vec<App> {
+    entries(true)
+}
+
+fn entries(for_session: bool) -> Vec<App> {
     let mut ids = HashSet::new();
-    let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "ProjectWorkspaceWM".into());
+    let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "KawaraWM".into());
     let desktops: Vec<_> = desktops.split(':').collect();
     let mut apps: Vec<_> = Iter::new(default_paths())
         .filter_map(|path| DesktopEntry::from_path(path, None::<&[&str]>).ok())
@@ -42,28 +52,84 @@ pub fn catalog() -> Vec<App> {
         .filter(|entry| {
             entry.type_() == Some("Application")
                 && !entry.hidden()
-                && !entry.no_display()
+                && (for_session || !entry.no_display())
                 && entry.exec().is_some()
                 && entry
                     .try_exec()
                     .is_none_or(|command| executable(OsStr::new(command)))
-                && entry
-                    .only_show_in()
-                    .is_none_or(|names| names.iter().any(|name| desktops.contains(name)))
-                && entry
-                    .not_show_in()
-                    .is_none_or(|names| names.iter().all(|name| !desktops.contains(name)))
+                && (for_session
+                    || entry
+                        .only_show_in()
+                        .is_none_or(|names| names.iter().any(|name| desktops.contains(name))))
+                && (for_session
+                    || entry
+                        .not_show_in()
+                        .is_none_or(|names| names.iter().all(|name| !desktops.contains(name))))
         })
         .filter_map(|entry| {
             let name = entry.name::<&str>(&[])?.into_owned();
             let generic = entry.generic_name::<&str>(&[]).unwrap_or_default();
             let keywords = format!("{generic} {}", entry.appid);
-            Some(App::new(name, &keywords, Some(entry.path)))
+            let window_class = entry.startup_wm_class().map(str::to_owned);
+            let id = entry.appid;
+            let mut app = App::new(name, &keywords, Some(entry.path));
+            app.id = Some(id);
+            app.window_class = window_class;
+            Some(app)
         })
         .collect();
     apps.sort_by(|a, b| a.name_key.cmp(&b.name_key));
     apps.insert(0, App::new("Terminal".into(), "shell console", None));
     apps
+}
+
+pub fn for_window<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
+    use crate::session::same_app_id;
+    apps.iter()
+        .find(|app| {
+            app.id
+                .as_deref()
+                .is_some_and(|app_id| same_app_id(app_id, id))
+        })
+        .or_else(|| {
+            apps.iter().find(|app| {
+                app.window_class
+                    .as_deref()
+                    .is_some_and(|class| same_app_id(class, id))
+            })
+        })
+}
+
+pub fn launch_session_app(apps: &[App], placement: &crate::session::Placement) -> io::Result<()> {
+    if let Some(app) = placement
+        .desktop_id
+        .as_deref()
+        .and_then(|id| for_window(apps, id))
+        .or_else(|| {
+            placement
+                .app_id
+                .as_deref()
+                .and_then(|id| for_window(apps, id))
+        })
+    {
+        return app.launch();
+    }
+    // These terminals can create toplevels even on systems without their desktop files.
+    let program = match placement.app_id.as_deref() {
+        Some("foot") => "foot",
+        Some("org.gnome.Ptyxis") => "ptyxis",
+        Some("org.gnome.Console") => "kgx",
+        Some("org.gnome.Terminal") => "gnome-terminal",
+        Some("org.kde.konsole") => "konsole",
+        Some("xterm") | Some("XTerm") => "xterm",
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "No launcher for this window",
+            ))
+        }
+    };
+    spawn(program, &[])
 }
 
 pub fn search(apps: &[App], query: &str) -> Vec<usize> {
@@ -100,6 +166,34 @@ fn reap(mut child: Child) {
     });
 }
 
+pub fn spawn(program: &str, args: &[&str]) -> io::Result<()> {
+    reap(Command::new(program).args(args).spawn()?);
+    Ok(())
+}
+
+pub fn wifi_password(arguments: &[&str]) -> io::Result<()> {
+    for (terminal, prefix) in [
+        ("foot", "--"),
+        ("ptyxis", "--"),
+        ("kgx", "--"),
+        ("gnome-terminal", "--"),
+        ("konsole", "-e"),
+        ("xterm", "-e"),
+    ] {
+        if executable(terminal.as_ref()) {
+            let args: Vec<_> = [prefix, "nmcli", "--ask"]
+                .into_iter()
+                .chain(arguments.iter().copied())
+                .collect();
+            return spawn(terminal, &args);
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        "A terminal is needed for the Wi-Fi password prompt",
+    ))
+}
+
 pub fn terminal() -> io::Result<()> {
     let terminal = env::var_os("NEXTWM_TERMINAL").filter(|value| !value.is_empty());
     let mut candidates = terminal.into_iter().chain(
@@ -129,6 +223,8 @@ impl App {
         let search = format!("{name_key} {}", keywords.to_lowercase());
         Self {
             name,
+            id: None,
+            window_class: None,
             name_key,
             search,
             desktop_file,

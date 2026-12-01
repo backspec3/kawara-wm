@@ -2,8 +2,15 @@ mod apps;
 mod desktop;
 mod paint;
 mod protocol;
+mod quick;
+mod session;
+mod tiling;
+mod transition;
 
 use desktop::{Control, Desktop, PanelState, PANEL_HEIGHT};
+use session::{Pending, Placement, Restore, Session};
+use tiling::{tiles, work_area, Tile};
+use transition::{Frame, Transition};
 
 use protocol::{
     window_management::{
@@ -20,16 +27,20 @@ use protocol::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     error::Error,
+    io,
     time::{Duration, Instant},
 };
 use wayland_client::{
-    backend::ObjectId, globals::registry_queue_init, protocol::wl_registry, Connection, Dispatch,
-    Proxy, QueueHandle, WEnum,
+    backend::{ObjectId, WaylandError},
+    globals::registry_queue_init,
+    protocol::{wl_output, wl_registry},
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 
 type Point = (i32, i32);
+type Clip = (i32, i32, i32, i32);
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const PROJECT_COUNT: usize = 9;
@@ -39,26 +50,48 @@ struct Window {
     handle: RiverWindowV1,
     node: RiverNodeV1,
     parent: Option<ObjectId>,
+    app_id: Option<String>,
     title: String,
     order: u64,
+    slot: Option<usize>,
     dimensions: Point,
     floating_dimensions: Point,
     limits: SizeLimits,
     maximized: bool,
     fullscreen: bool,
     arrangement: Arrangement,
-    rendered_clip: Point,
+    rendered_clip: Clip,
     focused_border: bool,
     project: usize,
     output: Option<ObjectId>,
     offset: Point,
+    positioned: bool,
     shown: bool,
+}
+
+impl Window {
+    fn layout_order(&self) -> (usize, u64) {
+        (self.slot.unwrap_or(usize::MAX), self.order)
+    }
+
+    fn show(&mut self, visible: bool) {
+        if visible == self.shown {
+            return;
+        }
+        if visible {
+            self.handle.show();
+        } else {
+            self.handle.hide();
+        }
+        self.shown = visible;
+    }
 }
 
 #[derive(PartialEq, Eq)]
 enum Arrangement {
     Floating,
-    Maximized(Point),
+    Tiled(Tile),
+    Maximized(Tile),
     Fullscreen(ObjectId),
 }
 
@@ -90,6 +123,8 @@ enum WindowRequest {
 
 struct Output {
     handle: RiverOutputV1,
+    wl_output: Option<wl_output::WlOutput>,
+    name: Option<String>,
     position: Point,
     dimensions: Point,
 }
@@ -107,13 +142,6 @@ impl Output {
         (
             x.clamp(0, (width - VISIBLE_MARGIN).max(0)),
             y.clamp(top, (height - VISIBLE_MARGIN).max(top)),
-        )
-    }
-
-    fn work_size(&self) -> Point {
-        (
-            (self.dimensions.0 - 16).max(1),
-            (self.dimensions.1 - PANEL_HEIGHT - 16).max(1),
         )
     }
 
@@ -212,6 +240,13 @@ enum PointerAction {
     Resize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionAction {
+    Save,
+    Restore,
+    Close,
+}
+
 #[derive(Clone)]
 enum Action {
     Focus(ObjectId),
@@ -223,6 +258,7 @@ enum Action {
     CycleWindow,
     ToggleMaximize,
     ToggleFullscreen,
+    ProjectSession(SessionAction),
     Desktop(Control, Option<ObjectId>),
 }
 
@@ -240,13 +276,18 @@ struct Wm {
     new_seats: Vec<ObjectId>,
     stack: Vec<ObjectId>,
     restack: bool,
-    placement_index: i32,
     active_project: usize,
+    restore: Option<Restore>,
+    animations: bool,
+    transition: Option<Transition>,
+    transition_front: Option<usize>,
+    next_frame: Option<Instant>,
+    timer_requested: bool,
     finished: bool,
 }
 
 impl Wm {
-    fn new(keyboard: RiverXkbBindingsV1, desktop: Desktop) -> Self {
+    fn new(keyboard: RiverXkbBindingsV1, desktop: Desktop, animations: bool) -> Self {
         Self {
             keyboard,
             desktop,
@@ -261,8 +302,13 @@ impl Wm {
             new_seats: Vec::new(),
             stack: Vec::new(),
             restack: false,
-            placement_index: 0,
             active_project: 0,
+            restore: None,
+            animations,
+            transition: None,
+            transition_front: None,
+            next_frame: None,
+            timer_requested: false,
             finished: false,
         }
     }
@@ -321,16 +367,15 @@ impl Wm {
                 .output
                 .clone()
                 .or_else(|| preferred_output.clone());
-            let offset = 24 + 24 * self.placement_index;
-            self.placement_index = (self.placement_index + 1) % 6;
             let window = self.windows.get_mut(&id).unwrap();
             window.output = output;
-            window.offset = (offset, offset + PANEL_HEIGHT);
             window.handle.use_csd();
             window
                 .handle
                 .set_capabilities(Capabilities::Maximize | Capabilities::Fullscreen);
-            window.handle.propose_dimensions(0, 0);
+            if root != id || window.output.is_none() {
+                window.handle.propose_dimensions(0, 0);
+            }
             if root == id && self.is_visible(&id) {
                 if let Some((seat, started)) = self.launch_focus.take() {
                     if started.elapsed() < Duration::from_secs(8) && self.seats.contains_key(&seat)
@@ -345,24 +390,26 @@ impl Wm {
     }
 
     fn sync_window_assignments(&mut self) {
+        let fallback = self.outputs.first().map(|(id, _)| id.clone());
         let assignments: Vec<_> = self
             .windows
             .keys()
             .map(|id| {
                 let root = self.family_root(id.clone());
-                (id.clone(), self.windows[&root].project)
+                let root = &self.windows[&root];
+                let output = root
+                    .output
+                    .as_ref()
+                    .filter(|id| self.outputs.iter().any(|(output, _)| output == *id))
+                    .cloned()
+                    .or_else(|| fallback.clone());
+                (id.clone(), root.project, output)
             })
             .collect();
-        for (id, project) in assignments {
+        for (id, project, output) in assignments {
             let window = self.windows.get_mut(&id).unwrap();
             window.project = project;
-            if !window
-                .output
-                .as_ref()
-                .is_some_and(|id| self.outputs.iter().any(|(output, _)| output == id))
-            {
-                window.output = self.outputs.first().map(|(id, _)| id.clone());
-            }
+            window.output = output;
         }
     }
 
@@ -441,10 +488,319 @@ impl Wm {
     fn switch_project(&mut self, project: usize) {
         self.desktop.close_menu();
         if project != self.active_project {
+            self.desktop.clear_notice();
+            let from = self.active_project;
+            let mut members = self.windows.values().filter(|window| {
+                (window.project == from || window.project == project) && window.output.is_some()
+            });
+            self.transition = (self.animations
+                && members.clone().any(|window| window.dimensions.0 > 0)
+                && !members.any(|window| window.fullscreen))
+            .then(|| Transition::new(from, project, Instant::now()));
             self.active_project = project;
             self.launch_focus = None;
             self.restore_focus();
         }
+    }
+
+    fn project_windows(&self, project: usize) -> Vec<ObjectId> {
+        let mut windows: Vec<_> = self
+            .windows
+            .iter()
+            .filter(|(id, window)| {
+                window.project == project && self.family_root((*id).clone()) == **id
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        windows.sort_unstable_by_key(|id| self.windows[id].layout_order());
+        windows
+    }
+
+    fn save_session(&self, seat: &ObjectId, project: usize) -> io::Result<usize> {
+        let windows = self.project_windows(project);
+        if windows.is_empty() {
+            return Err(io::Error::other("No windows to save in this project"));
+        }
+        let apps = apps::session_catalog();
+        let focused = self.seats[seat].1.last_focus[project]
+            .as_ref()
+            .map(|id| self.family_root(id.clone()))
+            .and_then(|id| windows.iter().position(|window| *window == id));
+        let placements = windows
+            .iter()
+            .map(|id| {
+                let window = &self.windows[id];
+                let desktop_id = window
+                    .app_id
+                    .as_deref()
+                    .and_then(|id| apps::for_window(&apps, id))
+                    .and_then(|app| app.id.clone());
+                let monitor = self
+                    .outputs
+                    .iter()
+                    .find(|(id, _)| Some(id) == window.output.as_ref())
+                    .map(|(_, output)| session::Monitor {
+                        name: output.name.clone(),
+                        position: output.position,
+                    });
+                Placement {
+                    app_id: window.app_id.clone(),
+                    desktop_id,
+                    monitor,
+                    maximized: window.maximized,
+                    fullscreen: window.fullscreen,
+                }
+            })
+            .collect();
+        session::save(
+            &session::state_path(project)?,
+            &Session::new(placements, focused),
+        )?;
+        Ok(windows.len())
+    }
+
+    fn project_session(&mut self, seat: &ObjectId, project: usize, action: SessionAction) {
+        self.desktop.close_menu();
+        if self
+            .restore
+            .as_ref()
+            .is_some_and(|restore| restore.project == project || action == SessionAction::Restore)
+        {
+            self.desktop
+                .notice("Session restore is already running".into());
+            return;
+        }
+        let result = match action {
+            SessionAction::Restore => self.restore_session(seat, project),
+            SessionAction::Save | SessionAction::Close => {
+                self.save_session(seat, project).map(|count| {
+                    if action == SessionAction::Close {
+                        self.switch_project(project);
+                        for id in self.project_windows(project) {
+                            self.windows[&id].handle.close();
+                        }
+                        self.desktop.notice(format!(
+                            "Project {} saved · asked {count} app windows to close",
+                            project + 1
+                        ));
+                    } else {
+                        self.desktop
+                            .notice(format!("Project {} saved · {count} windows", project + 1));
+                    }
+                })
+            }
+        };
+        if let Err(error) = result {
+            self.desktop.error(error);
+        }
+    }
+
+    fn restore_session(&mut self, seat: &ObjectId, project: usize) -> io::Result<()> {
+        let saved = session::load(&session::state_path(project)?).map_err(|error| {
+            if error.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    error.kind(),
+                    format!("No saved session for project {}", project + 1),
+                )
+            } else {
+                error
+            }
+        })?;
+        self.switch_project(project);
+        self.launch_focus = None;
+        let mut available = self.project_windows(project);
+        for id in &available {
+            self.windows.get_mut(id).unwrap().slot = None;
+        }
+        let mut remaining = VecDeque::new();
+        for (slot, placement) in saved.windows.iter().enumerate() {
+            if let Some(index) = available
+                .iter()
+                .position(|id| placement.matches(self.windows[id].app_id.as_deref()))
+            {
+                let id = available.remove(index);
+                self.apply_placement(
+                    &id,
+                    seat,
+                    project,
+                    slot,
+                    placement,
+                    saved.focused == Some(slot),
+                );
+            } else {
+                remaining.push_back(slot);
+            }
+        }
+        self.restore = Some(Restore {
+            project,
+            seat: seat.clone(),
+            session: saved,
+            apps: if remaining.is_empty() {
+                Vec::new()
+            } else {
+                apps::session_catalog()
+            },
+            remaining,
+            pending: None,
+            skipped: 0,
+        });
+        self.desktop
+            .notice(format!("Restoring project {}…", project + 1));
+        Ok(())
+    }
+
+    fn apply_placement(
+        &mut self,
+        id: &ObjectId,
+        seat: &ObjectId,
+        project: usize,
+        slot: usize,
+        placement: &Placement,
+        focus: bool,
+    ) {
+        let output = placement
+            .monitor
+            .as_ref()
+            .and_then(|monitor| {
+                monitor
+                    .name
+                    .as_ref()
+                    .and_then(|saved| {
+                        self.outputs
+                            .iter()
+                            .find(|(_, output)| output.name.as_ref() == Some(saved))
+                    })
+                    .or_else(|| {
+                        self.outputs.iter().find(|(_, output)| {
+                            (monitor.name.is_none() || output.name.is_none())
+                                && monitor.position == output.position
+                        })
+                    })
+            })
+            .or_else(|| self.outputs.first())
+            .map(|(id, _)| id.clone());
+        for member in self.family(id) {
+            let window = self.windows.get_mut(&member).unwrap();
+            window.project = project;
+            window.output = output.clone();
+        }
+        let window = self.windows.get_mut(id).unwrap();
+        window.slot = Some(slot);
+        if placement.maximized != window.maximized {
+            window.maximized = placement.maximized;
+            if placement.maximized {
+                window.handle.inform_maximized();
+            } else {
+                window.handle.inform_unmaximized();
+            }
+        }
+        if placement.fullscreen != window.fullscreen {
+            window.fullscreen = placement.fullscreen;
+            if placement.fullscreen {
+                window.handle.inform_fullscreen();
+            } else {
+                window.handle.inform_not_fullscreen();
+            }
+        }
+        if focus {
+            if let Some((_, state)) = self.seats.get_mut(seat) {
+                state.last_focus[project] = Some(id.clone());
+                if self.is_visible(id) {
+                    self.raise(id);
+                    self.focus(seat, Some(id.clone()));
+                }
+            }
+        }
+    }
+
+    fn advance_restore(&mut self) {
+        let Some(mut restore) = self.restore.take() else {
+            return;
+        };
+        if let Some(pending) = restore.pending.as_ref() {
+            let placement = &restore.session.windows[pending.slot];
+            let candidate = self
+                .windows
+                .iter()
+                .filter(|(id, window)| {
+                    window.order >= pending.first_order
+                        && window.slot.is_none()
+                        && self.family_root((*id).clone()) == **id
+                        && placement.matches(window.app_id.as_deref())
+                })
+                .min_by_key(|(_, window)| window.order)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = candidate {
+                self.apply_placement(
+                    &id,
+                    &restore.seat,
+                    restore.project,
+                    pending.slot,
+                    placement,
+                    restore.session.focused == Some(pending.slot),
+                );
+            } else if Instant::now() < pending.deadline {
+                self.restore = Some(restore);
+                return;
+            } else {
+                restore.skipped += 1;
+                eprintln!(
+                    "project {}: no window appeared for {:?}",
+                    restore.project + 1,
+                    placement.app_id
+                );
+            }
+            restore.pending = None;
+        }
+        while let Some(slot) = restore.remaining.pop_front() {
+            let placement = &restore.session.windows[slot];
+            let first_order = self.next_window_order;
+            match apps::launch_session_app(&restore.apps, placement) {
+                Ok(()) => {
+                    restore.pending = Some(Pending {
+                        slot,
+                        first_order,
+                        deadline: Instant::now() + Duration::from_secs(12),
+                    });
+                    self.restore = Some(restore);
+                    return;
+                }
+                Err(error) => {
+                    restore.skipped += 1;
+                    eprintln!(
+                        "project {}: {:?}: {error}",
+                        restore.project + 1,
+                        placement.app_id
+                    );
+                }
+            }
+        }
+        let count = restore.session.windows.len() - restore.skipped;
+        let message = if restore.skipped == 0 {
+            format!("Project {} restored · {count} windows", restore.project + 1)
+        } else {
+            format!(
+                "Project {} restored · {count} windows, {} unavailable",
+                restore.project + 1,
+                restore.skipped
+            )
+        };
+        self.desktop.notice(message);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        if self.timer_requested {
+            return None;
+        }
+        self.next_frame
+            .into_iter()
+            .chain(
+                self.restore
+                    .as_ref()
+                    .and_then(|restore| restore.pending.as_ref())
+                    .map(|pending| pending.deadline),
+            )
+            .min()
     }
 
     fn preferred_output(&self, state: &Seat) -> Option<ObjectId> {
@@ -481,6 +837,15 @@ impl Wm {
 
     fn handle_window_requests(&mut self) {
         for (id, request) in std::mem::take(&mut self.window_requests) {
+            if let WindowRequest::Fullscreen(Some(output)) = &request {
+                if self.windows.contains_key(&id)
+                    && self.outputs.iter().any(|(known, _)| known == output)
+                {
+                    for member in self.family(&id) {
+                        self.windows.get_mut(&member).unwrap().output = Some(output.clone());
+                    }
+                }
+            }
             let Some(window) = self.windows.get_mut(&id) else {
                 continue;
             };
@@ -493,12 +858,7 @@ impl Wm {
                         window.handle.inform_unmaximized();
                     }
                 }
-                WindowRequest::Fullscreen(output) => {
-                    if let Some(output) =
-                        output.filter(|id| self.outputs.iter().any(|(known, _)| known == id))
-                    {
-                        window.output = Some(output);
-                    }
+                WindowRequest::Fullscreen(_) => {
                     if !window.fullscreen {
                         window.fullscreen = true;
                         window.handle.inform_fullscreen();
@@ -514,7 +874,30 @@ impl Wm {
     }
 
     fn arrange_windows(&mut self) {
-        for window in self.windows.values_mut() {
+        let mut groups: HashMap<_, Vec<_>> = HashMap::new();
+        for (id, window) in &self.windows {
+            if let Some(output) = window.output.as_ref() {
+                if self.family_root(id.clone()) == *id {
+                    groups
+                        .entry((output, window.project))
+                        .or_default()
+                        .push((window.layout_order(), id.clone()));
+                }
+            }
+        }
+        let mut layout = HashMap::new();
+        for ((output, _), mut group) in groups {
+            let (_, output) = self.outputs.iter().find(|(id, _)| id == output).unwrap();
+            group.sort_unstable_by_key(|(order, _)| *order);
+            layout.extend(
+                group
+                    .iter()
+                    .map(|(_, id)| id.clone())
+                    .zip(tiles(output.dimensions, group.len())),
+            );
+        }
+
+        for (id, window) in &mut self.windows {
             let output = window
                 .output
                 .as_ref()
@@ -523,8 +906,13 @@ impl Wm {
                 Some((id, _)) if window.fullscreen && window.project == self.active_project => {
                     Arrangement::Fullscreen(id.clone())
                 }
-                Some((_, output)) if window.maximized => Arrangement::Maximized(output.work_size()),
-                _ => Arrangement::Floating,
+                Some((_, output)) if window.maximized => {
+                    Arrangement::Maximized(work_area(output.dimensions).inset((1, 1)))
+                }
+                _ => layout
+                    .get(id)
+                    .copied()
+                    .map_or(Arrangement::Floating, Arrangement::Tiled),
             };
             if window.arrangement == arrangement {
                 continue;
@@ -534,12 +922,25 @@ impl Wm {
             {
                 window.handle.exit_fullscreen();
             }
+            let was_tiled = matches!(window.arrangement, Arrangement::Tiled(_));
+            let tiled = matches!(arrangement, Arrangement::Tiled(_));
+            if was_tiled != tiled {
+                window
+                    .handle
+                    .set_tiled(if tiled { Edges::all() } else { Edges::empty() });
+            }
             match &arrangement {
                 Arrangement::Fullscreen(_) => {
                     window.handle.fullscreen(&output.unwrap().1.handle);
                 }
-                Arrangement::Maximized((width, height)) => {
-                    window.handle.propose_dimensions(*width, *height);
+                Arrangement::Maximized(tile) => {
+                    window.handle.propose_dimensions(tile.size.0, tile.size.1);
+                }
+                Arrangement::Tiled(tile) => {
+                    if !matches!(window.arrangement, Arrangement::Tiled(old) if old.size == tile.size)
+                    {
+                        window.handle.propose_dimensions(tile.size.0, tile.size.1);
+                    }
                 }
                 Arrangement::Floating => {
                     let (width, height) = window.floating_dimensions;
@@ -558,6 +959,7 @@ impl Wm {
             match action {
                 Action::Focus(id) if self.is_visible(&id) => {
                     self.desktop.close_menu();
+                    self.desktop.clear_notice();
                     self.raise(&id);
                     self.focus(&seat, Some(id));
                 }
@@ -593,6 +995,12 @@ impl Wm {
                         self.windows[id].handle.close();
                     }
                 }
+                Action::ProjectSession(action) => {
+                    self.project_session(&seat, self.active_project, action);
+                }
+                Action::Desktop(Control::SessionCommand(project, action), _) => {
+                    self.project_session(&seat, project, action);
+                }
                 Action::Desktop(control, output) => {
                     let output = output
                         .filter(|id| self.outputs.iter().any(|(known, _)| known == id))
@@ -604,7 +1012,9 @@ impl Wm {
                 Action::SendToProject(project) if project != self.active_project => {
                     if let Some(id) = state.focused.as_ref().filter(|id| self.is_visible(id)) {
                         for member in self.family(id) {
-                            self.windows.get_mut(&member).unwrap().project = project;
+                            let window = self.windows.get_mut(&member).unwrap();
+                            window.project = project;
+                            window.slot = None;
                         }
                         self.restore_focus();
                     }
@@ -643,6 +1053,7 @@ impl Wm {
                 let still_on_output = self.windows.get(&drag.window).is_some_and(|window| {
                     window.project == self.active_project
                         && window.output.as_ref() == Some(&drag.output)
+                        && window.parent.is_some()
                         && !window.maximized
                         && !window.fullscreen
                 });
@@ -653,25 +1064,6 @@ impl Wm {
                         }
                         if released || !still_on_output {
                             window.handle.inform_resize_end();
-                        }
-                    }
-                } else if released && still_on_output {
-                    if let Some((output, next)) = self.outputs.iter().find(|(_, output)| {
-                        state.pointer.is_some_and(|point| output.contains(point))
-                    }) {
-                        if output != &drag.output {
-                            let (_, previous) = self
-                                .outputs
-                                .iter()
-                                .find(|(id, _)| id == &drag.output)
-                                .unwrap();
-                            let window = self.windows.get_mut(&drag.window).unwrap();
-                            let (x, y) = previous.position_at(window.offset);
-                            window.output = Some(output.clone());
-                            window.offset = (
-                                x.saturating_sub(next.position.0),
-                                y.saturating_sub(next.position.1),
-                            );
                         }
                     }
                 }
@@ -689,7 +1081,10 @@ impl Wm {
                 continue;
             }
             let Some(window) = self.windows.get_mut(&id).filter(|window| {
-                window.project == self.active_project && !window.maximized && !window.fullscreen
+                window.project == self.active_project
+                    && window.parent.is_some()
+                    && !window.maximized
+                    && !window.fullscreen
             }) else {
                 continue;
             };
@@ -715,6 +1110,7 @@ impl Wm {
                 None
             };
             window.offset = geometry.clamp_offset(window.offset);
+            window.positioned = true;
             seat.op_start_pointer();
             occupied.insert(id.clone());
             state.drag = Some(Drag {
@@ -760,6 +1156,21 @@ impl Wm {
             for (key, modifiers, action) in projects.chain([
                 (u32::from(b'm'), modifiers, Action::NextOutput),
                 (
+                    u32::from(b's'),
+                    modifiers,
+                    Action::ProjectSession(SessionAction::Save),
+                ),
+                (
+                    u32::from(b'o'),
+                    modifiers,
+                    Action::ProjectSession(SessionAction::Restore),
+                ),
+                (
+                    u32::from(b'x'),
+                    modifiers,
+                    Action::ProjectSession(SessionAction::Close),
+                ),
+                (
                     0xff0d,
                     Modifiers::Mod4,
                     Action::Desktop(Control::Terminal, None),
@@ -780,18 +1191,66 @@ impl Wm {
     }
 
     fn manage(&mut self, qh: &QueueHandle<Self>) {
+        self.timer_requested = false;
         self.install_bindings(qh);
         self.place_new_windows();
         self.sync_window_assignments();
         self.apply_actions(qh);
         self.handle_window_requests();
+        self.advance_restore();
         self.update_drags();
         self.arrange_windows();
         self.restore_focus();
         self.sync_desktop_focus();
     }
 
+    fn floating_offset(&self, window: &Window, output: &Output) -> Point {
+        let (offset, size) = match window.parent.as_ref().and_then(|id| self.windows.get(id)) {
+            Some(parent) => match parent.arrangement {
+                Arrangement::Tiled(tile) | Arrangement::Maximized(tile) => (tile.offset, tile.size),
+                Arrangement::Fullscreen(_) => ((0, 0), output.dimensions),
+                Arrangement::Floating if parent.positioned => {
+                    (output.clamp_offset(parent.offset), parent.dimensions)
+                }
+                Arrangement::Floating => (self.floating_offset(parent, output), parent.dimensions),
+            },
+            None => {
+                let area = work_area(output.dimensions);
+                (area.offset, area.size)
+            }
+        };
+        let (width, height) = window.dimensions;
+        let top = PANEL_HEIGHT.min((output.dimensions.1 - 1).max(0));
+        (
+            (offset.0 + (size.0 - width) / 2).clamp(0, (output.dimensions.0 - width).max(0)),
+            (offset.1 + (size.1 - height) / 2).clamp(top, (output.dimensions.1 - height).max(top)),
+        )
+    }
+
     fn render(&mut self, qh: &QueueHandle<Self>) {
+        let frame = self.transition_frame();
+        let previous = frame.as_ref().map(|frame| frame.from);
+        let front = frame.as_ref().map(|frame| frame.front);
+        if self.transition_front != front {
+            self.restack = true;
+            self.transition_front = front;
+        }
+        let dialog_offsets: HashMap<_, _> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| {
+                (window.project == self.active_project || previous == Some(window.project))
+                    && window.arrangement == Arrangement::Floating
+                    && !window.positioned
+            })
+            .filter_map(|(id, window)| {
+                let (_, output) = self
+                    .outputs
+                    .iter()
+                    .find(|(id, _)| Some(id) == window.output.as_ref())?;
+                Some((id.clone(), self.floating_offset(window, output)))
+            })
+            .collect();
         for (id, window) in &mut self.windows {
             let output = window.output.as_ref().and_then(|id| {
                 self.outputs
@@ -799,17 +1258,13 @@ impl Wm {
                     .find(|(output, _)| output == id)
                     .map(|(_, state)| state)
             });
-            let visible = window.project == self.active_project && output.is_some();
-            if visible != window.shown {
-                if visible {
-                    window.handle.show();
-                } else {
-                    window.handle.hide();
-                }
-                window.shown = visible;
-            }
-            let border = visible
-                && window.arrangement == Arrangement::Floating
+            let visible = window.project == self.active_project || previous == Some(window.project);
+            let border = window.project == self.active_project
+                && output.is_some()
+                && matches!(
+                    window.arrangement,
+                    Arrangement::Floating | Arrangement::Tiled(_)
+                )
                 && self
                     .seats
                     .values()
@@ -831,24 +1286,59 @@ impl Wm {
                     .seats
                     .values()
                     .any(|(_, seat)| seat.drag.as_ref().is_some_and(|drag| &drag.window == id));
-                let (offset, clip) = match window.arrangement {
-                    Arrangement::Fullscreen(_) => continue,
-                    Arrangement::Maximized(size) => ((8, PANEL_HEIGHT + 8), size),
+                let (mut offset, size) = match window.arrangement {
+                    Arrangement::Fullscreen(_) => {
+                        window.show(true);
+                        continue;
+                    }
+                    Arrangement::Tiled(tile) | Arrangement::Maximized(tile) => {
+                        (tile.offset, tile.size)
+                    }
+                    Arrangement::Floating if !window.positioned => {
+                        window.offset = dialog_offsets[id];
+                        (window.offset, (0, 0))
+                    }
                     Arrangement::Floating if dragging => (window.offset, (0, 0)),
                     Arrangement::Floating => (output.clamp_offset(window.offset), (0, 0)),
                 };
+                let mut clip = (0, 0, size.0, size.1);
+                if let Some(frame) = &frame {
+                    let shift = frame.offset(window.project, output.dimensions);
+                    offset = (
+                        offset.0.saturating_add(shift.0),
+                        offset.1.saturating_add(shift.1),
+                    );
+                    let Some(bounds) = transition::clip(offset, output.dimensions, size) else {
+                        window.show(false);
+                        continue;
+                    };
+                    clip = bounds;
+                }
+                window.show(true);
                 let (x, y) = output.position_at(offset);
                 window.node.set_position(x, y);
                 if window.handle.version() >= 2 && clip != window.rendered_clip {
-                    window.handle.set_clip_box(0, 0, clip.0, clip.1);
+                    window.handle.set_clip_box(clip.0, clip.1, clip.2, clip.3);
                     window.rendered_clip = clip;
                 }
+            } else {
+                window.show(false);
             }
         }
         if std::mem::take(&mut self.restack) {
             let mut placed = HashSet::new();
             let mut ancestors = Vec::new();
-            for id in &self.stack {
+            let in_front = |id: &&ObjectId| {
+                self.windows
+                    .get(*id)
+                    .is_some_and(|window| Some(window.project) == front)
+            };
+            let ordered = self
+                .stack
+                .iter()
+                .filter(|id| !in_front(id))
+                .chain(self.stack.iter().filter(in_front));
+            for id in ordered {
                 // Emit ancestors before their children even if the parent was last focused.
                 let mut next = Some(id);
                 while let Some((id, window)) =
@@ -902,6 +1392,23 @@ impl Wm {
             eprintln!("desktop rendering failed: {error}");
         }
     }
+
+    fn transition_frame(&mut self) -> Option<Frame> {
+        self.next_frame = None;
+        let transition = self.transition.as_ref()?;
+        let now = Instant::now();
+        let frame = transition.frame(now).filter(|frame| {
+            !self.windows.values().any(|window| {
+                (window.project == self.active_project || window.project == frame.from)
+                    && window.fullscreen
+            })
+        });
+        self.next_frame = frame.as_ref().map(|_| transition.next_frame(now));
+        if frame.is_none() {
+            self.transition = None;
+        }
+        frame
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for Wm {
@@ -942,19 +1449,22 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         handle: id,
                         node,
                         parent: None,
+                        app_id: None,
                         title: String::new(),
                         order: wm.next_window_order,
+                        slot: None,
                         dimensions: (0, 0),
                         floating_dimensions: (0, 0),
                         limits: SizeLimits::default(),
                         fullscreen: false,
                         maximized: false,
                         arrangement: Arrangement::Floating,
-                        rendered_clip: (0, 0),
+                        rendered_clip: (0, 0, 0, 0),
                         focused_border: false,
                         project: wm.active_project,
                         output: None,
                         offset: (0, 0),
+                        positioned: false,
                         shown: true,
                     },
                 );
@@ -966,6 +1476,8 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                     id.id(),
                     Output {
                         handle: id,
+                        wl_output: None,
+                        name: None,
                         position: (0, 0),
                         dimensions: (0, 0),
                     },
@@ -1008,10 +1520,18 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
     ) {
         match event {
             river_window_v1::Event::Closed => {
-                if let Some(state) = wm.windows.remove(&window.id()) {
+                let id = window.id();
+                if let Some(state) = wm.windows.remove(&id) {
                     state.node.destroy();
                 }
-                wm.stack.retain(|id| id != &window.id());
+                for child in wm
+                    .windows
+                    .values_mut()
+                    .filter(|child| child.parent.as_ref() == Some(&id))
+                {
+                    child.parent = None;
+                }
+                wm.stack.retain(|member| member != &id);
                 window.destroy();
             }
             river_window_v1::Event::Title { title } => {
@@ -1019,16 +1539,25 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                     state.title = title.unwrap_or_default();
                 }
             }
+            river_window_v1::Event::AppId { app_id } => {
+                if let Some(state) = wm.windows.get_mut(&window.id()) {
+                    state.app_id = app_id.filter(|id| !id.is_empty());
+                }
+            }
             river_window_v1::Event::Parent { parent } => {
                 if let Some(state) = wm.windows.get_mut(&window.id()) {
-                    state.parent = parent.map(|parent| parent.id());
+                    let parent = parent.map(|parent| parent.id());
+                    if state.parent != parent {
+                        state.parent = parent;
+                        state.positioned = false;
+                    }
                     wm.restack = true;
                 }
             }
             river_window_v1::Event::Dimensions { width, height } => {
                 if let Some(state) = wm.windows.get_mut(&window.id()) {
                     state.dimensions = (width, height);
-                    if !state.maximized && !state.fullscreen {
+                    if state.arrangement == Arrangement::Floating {
                         state.floating_dimensions = state.dimensions;
                     }
                 }
@@ -1143,23 +1672,45 @@ impl Dispatch<RiverOutputV1, ()> for Wm {
         event: river_output_v1::Event,
         _: &(),
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let Some((_, state)) = wm.outputs.iter_mut().find(|(id, _)| *id == output.id()) else {
             return;
         };
         match event {
+            river_output_v1::Event::WlOutput { name } => {
+                state.wl_output = wm.desktop.bind_output(output.id(), name, qh);
+            }
             river_output_v1::Event::Position { x, y } => state.position = (x, y),
             river_output_v1::Event::Dimensions { width, height } => {
                 state.dimensions = (width, height);
                 eprintln!("output {}: {width} × {height}", output.id());
             }
             river_output_v1::Event::Removed => {
+                if let Some(wl_output) = state.wl_output.take() {
+                    wl_output.release();
+                }
                 wm.desktop.remove_output(&output.id());
                 wm.outputs.retain(|(id, _)| *id != output.id());
                 output.destroy();
             }
-            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ObjectId> for Wm {
+    fn event(
+        wm: &mut Self,
+        _: &wl_output::WlOutput,
+        event: wl_output::Event,
+        id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_output::Event::Name { name } = event {
+            if let Some((_, output)) = wm.outputs.iter_mut().find(|(known, _)| known == id) {
+                output.name = Some(name);
+            }
         }
     }
 }
@@ -1216,20 +1767,84 @@ impl Dispatch<RiverXkbBindingV1, (ObjectId, Action)> for Wm {
 wayland_client::delegate_noop!(Wm: ignore RiverNodeV1);
 wayland_client::delegate_noop!(Wm: ignore RiverXkbBindingsV1);
 
+fn dispatch_until(
+    queue: &mut EventQueue<Wm>,
+    wm: &mut Wm,
+    manager: &RiverWindowManagerV1,
+    deadline: Instant,
+) -> Result<(), Box<dyn Error>> {
+    use rustix::{
+        event::{poll, PollFd, PollFlags, Timespec},
+        io::Errno,
+    };
+
+    queue.dispatch_pending(wm)?;
+    if wm.finished || wm.next_deadline() != Some(deadline) {
+        return Ok(());
+    }
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        wm.timer_requested = true;
+        manager.manage_dirty();
+        return Ok(());
+    }
+    let interests = match queue.flush() {
+        Ok(()) => PollFlags::IN,
+        Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            PollFlags::IN | PollFlags::OUT
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let Some(read) = queue.prepare_read() else {
+        return Ok(());
+    };
+    let timeout = Timespec {
+        tv_sec: remaining.as_secs() as i64,
+        tv_nsec: remaining.subsec_nanos().into(),
+    };
+    let mut fd = [PollFd::from_borrowed_fd(read.connection_fd(), interests)];
+    match poll(&mut fd, Some(&timeout)) {
+        Ok(_)
+            if fd[0]
+                .revents()
+                .intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) =>
+        {
+            match read.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Wm>(&connection)?;
     let qh = queue.handle();
     let manager: RiverWindowManagerV1 = globals.bind(&qh, 1..=4, ())?;
     let keyboard = globals.bind(&qh, 1..=1, ())?;
-    let desktop = Desktop::new(&globals, manager, &qh)?;
-    let mut wm = Wm::new(keyboard, desktop);
+    let animations = manager.version() >= 2
+        && std::env::var_os("KAWARAWM_ANIMATIONS").is_none_or(|value| value != "0");
+    let desktop = Desktop::new(&globals, manager.clone(), &qh, connection.clone())?;
+    let mut wm = Wm::new(keyboard, desktop, animations);
     while !wm.finished {
-        if let Err(error) = queue.blocking_dispatch(&mut wm) {
+        let result = if let Some(deadline) = wm.next_deadline() {
+            dispatch_until(&mut queue, &mut wm, &manager, deadline)
+        } else {
+            queue
+                .blocking_dispatch(&mut wm)
+                .map(|_| ())
+                .map_err(Into::into)
+        };
+        if let Err(error) = result {
             if wm.desktop.is_exiting() {
                 return Ok(());
             }
-            return Err(error.into());
+            return Err(error);
         }
     }
     connection.flush()?;

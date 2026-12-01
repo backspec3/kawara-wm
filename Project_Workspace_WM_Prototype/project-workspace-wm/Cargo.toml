@@ -1,5 +1,5 @@
 [package]
-name = "project-workspace-wm"
+name = "kawara-wm"
 version = "0.1.0"
 edition = "2021"
 publish = false
@@ -8,7 +8,9 @@ publish = false
 bitflags = "2"
 fontdue = "0.9.5"
 freedesktop-desktop-entry = { version = "0.8.4", default-features = false }
-rustix = { version = "1.1.6", features = ["fs"] }
+rustix = { version = "1.1.6", features = ["event", "fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 wayland-backend = "0.3"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }

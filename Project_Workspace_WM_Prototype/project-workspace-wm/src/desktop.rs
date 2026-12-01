@@ -1,4 +1,9 @@
-use crate::{apps, paint, protocol::window_management, Action, Output, Point, Wm, PROJECT_COUNT};
+use crate::{
+    apps, paint,
+    protocol::window_management,
+    quick::{Kind, Operation, Quick, Status},
+    Action, Output, Point, SessionAction, Wm, PROJECT_COUNT,
+};
 use fontdue::Font;
 use std::{
     collections::{HashMap, HashSet},
@@ -10,9 +15,9 @@ use std::{
 };
 use wayland_client::{
     backend::ObjectId,
-    globals::GlobalList,
+    globals::{GlobalList, GlobalListContents},
     protocol::{
-        wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
         wl_shm_pool, wl_surface,
     },
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -37,6 +42,8 @@ const EDGE: u32 = 0x314254;
 const BUTTON: u32 = 0x26374a;
 const MENU: u32 = 0x1b2939;
 const ROW: i32 = 34;
+const QUICK_WIDTH: i32 = 128;
+const QUICK_MIN_WIDTH: i32 = 300;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Control {
@@ -44,12 +51,16 @@ pub enum Control {
     Terminal,
     Cycle,
     Project(usize),
+    SessionMenu(usize),
+    SessionCommand(usize, SessionAction),
     Exit,
     Cancel,
     ConfirmExit,
     Launch(usize),
     Previous,
     Next,
+    Quick(Kind),
+    Setting(Operation),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -70,7 +81,13 @@ fn panel_buttons(width: i32, can_exit: bool) -> Vec<(Rect, Control)> {
         ((10, 7, 63, 34), Control::Apps),
         ((80, 7, 38, 34), Control::Terminal),
     ];
-    let right = if can_exit { 42 } else { 8 };
+    let quick_right = if can_exit { 42 } else { 8 };
+    let right = quick_right
+        + if width >= QUICK_MIN_WIDTH {
+            QUICK_WIDTH
+        } else {
+            0
+        };
     let step = ((width - right - 134) / PROJECT_COUNT as i32).clamp(12, 34);
     for project in 0..PROJECT_COUNT {
         let x = 130 + project as i32 * step;
@@ -81,6 +98,14 @@ fn panel_buttons(width: i32, can_exit: bool) -> Vec<(Rect, Control)> {
     let cycle_x = buttons.last().map_or(130, |((x, _, w, _), _)| x + w + 13);
     if width - right - cycle_x >= 78 {
         buttons.push(((cycle_x, 7, 76, 34), Control::Cycle));
+    }
+    if width >= QUICK_MIN_WIDTH {
+        let mut x = width - right;
+        for kind in Kind::ALL {
+            let button_width = if kind == Kind::Audio { 55 } else { 30 };
+            buttons.push(((x, 7, button_width, 34), Control::Quick(kind)));
+            x += button_width + 4;
+        }
     }
     if can_exit && width >= 180 {
         buttons.push(((width - 38, 7, 28, 34), Control::Exit));
@@ -152,6 +177,7 @@ struct Screen {
     panel: Layer,
     size: Point,
     drawn_panel: Option<PanelState>,
+    drawn_status: Option<Status>,
 }
 
 struct KeyboardState {
@@ -259,11 +285,19 @@ impl Input {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuKind {
     Apps,
     Exit,
+    Quick(Kind),
+    Session(usize),
 }
+
+const SESSION_ACTIONS: [(SessionAction, &str); 3] = [
+    (SessionAction::Save, "Save layout"),
+    (SessionAction::Restore, "Restore saved project"),
+    (SessionAction::Close, "Save and close windows"),
+];
 
 struct Popup {
     layer: Layer,
@@ -275,6 +309,7 @@ struct Popup {
     selected: usize,
     dirty: bool,
     size: Point,
+    volume_preview: Option<u8>,
 }
 
 impl Popup {
@@ -282,8 +317,29 @@ impl Popup {
         ((self.size.1 - 124) / ROW).clamp(1, 9) as usize
     }
 
-    fn controls(&self) -> Vec<(Rect, Control)> {
+    fn page(&self, len: usize) -> (usize, usize) {
+        let rows = self.rows();
+        let first = self.selected.min(len.saturating_sub(1)) / rows * rows;
+        (first, rows)
+    }
+
+    fn controls(&self, quick: &Quick) -> Vec<(Rect, Control)> {
         let (width, height) = self.size;
+        if let MenuKind::Session(project) = self.kind {
+            let mut controls = vec![((width - 44, 10, 32, 30), Control::Cancel)];
+            controls.extend(
+                SESSION_ACTIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(row, (action, _))| {
+                        (
+                            (10, 50 + row as i32 * ROW, width - 20, ROW - 2),
+                            Control::SessionCommand(project, *action),
+                        )
+                    }),
+            );
+            return controls;
+        }
         if self.kind == MenuKind::Exit {
             return vec![
                 ((14, height - 48, (width - 42) / 2, 34), Control::Cancel),
@@ -294,31 +350,38 @@ impl Popup {
             ];
         }
 
-        let rows = self.rows();
-        let first = (self.selected / rows) * rows;
+        let (first, rows) = self.page(self.len(quick));
         let mut controls = vec![((width - 44, 10, 32, 30), Control::Cancel)];
-        controls.extend(self.results.iter().skip(first).take(rows).enumerate().map(
-            |(row, index)| {
-                (
-                    (10, 76 + row as i32 * ROW, width - 20, ROW - 2),
-                    Control::Launch(*index),
-                )
-            },
-        ));
+        let range = first..(first + rows).min(self.len(quick));
+        for (row, index) in range.enumerate() {
+            let control = match self.kind {
+                MenuKind::Quick(kind) => Control::Setting(quick.entries(kind)[index].1.clone()),
+                _ => Control::Launch(self.results[index]),
+            };
+            controls.push(((10, 76 + row as i32 * ROW, width - 20, ROW - 2), control));
+        }
         if first > 0 {
             controls.push(((10, height - 40, 92, 30), Control::Previous));
         }
-        if first + rows < self.results.len() {
+        if first + rows < self.len(quick) {
             controls.push(((width - 102, height - 40, 92, 30), Control::Next));
         }
         controls
     }
 
-    fn advance(&mut self, delta: isize) {
+    fn len(&self, quick: &Quick) -> usize {
+        match self.kind {
+            MenuKind::Quick(kind) => quick.entries(kind).len(),
+            MenuKind::Session(_) => SESSION_ACTIONS.len(),
+            _ => self.results.len(),
+        }
+    }
+
+    fn advance(&mut self, delta: isize, quick: &Quick) {
         self.selected = self
             .selected
             .saturating_add_signed(delta)
-            .min(self.results.len().saturating_sub(1));
+            .min(self.len(quick).saturating_sub(1));
         self.dirty = true;
     }
 
@@ -342,7 +405,9 @@ pub struct Desktop {
     wallpaper: paint::Canvas,
     apps: Vec<apps::App>,
     popup: Option<Popup>,
+    quick: Quick,
     error: Option<String>,
+    notice: Option<String>,
     exit_requested: bool,
 }
 
@@ -351,6 +416,7 @@ impl Desktop {
         globals: &GlobalList,
         manager: RiverWindowManagerV1,
         qh: &QueueHandle<Wm>,
+        connection: Connection,
     ) -> Result<Self, Box<dyn Error>> {
         let font = paint::load_font().map_err(io::Error::other)?;
         Ok(Self {
@@ -366,7 +432,9 @@ impl Desktop {
             wallpaper: paint::background(),
             apps: Vec::new(),
             popup: None,
+            quick: Quick::new(connection, qh.clone()),
             error: None,
+            notice: None,
             exit_requested: false,
         })
     }
@@ -386,6 +454,23 @@ impl Desktop {
                 keymap: None,
             },
         );
+    }
+
+    pub fn bind_output(
+        &self,
+        id: ObjectId,
+        name: u32,
+        qh: &QueueHandle<Wm>,
+    ) -> Option<wl_output::WlOutput> {
+        let supports_name = self
+            .registry
+            .data::<GlobalListContents>()?
+            .with_list(|globals| {
+                globals.iter().any(|global| {
+                    global.name == name && global.interface == "wl_output" && global.version >= 4
+                })
+            });
+        supports_name.then(|| self.registry.bind(name, 4, qh, id))
     }
 
     pub fn remove_seat(&mut self, id: &ObjectId) {
@@ -420,8 +505,24 @@ impl Desktop {
 
     pub fn close_menu(&mut self) {
         if let Some(popup) = self.popup.take() {
+            if matches!(popup.kind, MenuKind::Quick(_)) {
+                self.quick.watch(None);
+            }
             popup.layer.destroy();
         }
+    }
+
+    pub fn update_quick_settings(&mut self) {
+        if !self.quick.update() {
+            return;
+        }
+        if let Some(popup) = &mut self.popup {
+            if matches!(popup.kind, MenuKind::Quick(_)) {
+                popup.selected = popup.selected.min(popup.len(&self.quick).saturating_sub(1));
+                popup.dirty = true;
+            }
+        }
+        self.manager.manage_dirty();
     }
 
     pub fn menu_focus(&self, seat: &ObjectId) -> Option<&RiverShellSurfaceV1> {
@@ -433,7 +534,24 @@ impl Desktop {
 
     pub fn error(&mut self, error: io::Error) {
         eprintln!("desktop: {error}");
+        self.notice = None;
         self.error = Some(error.to_string());
+        self.invalidate_panel();
+    }
+
+    pub fn notice(&mut self, text: String) {
+        self.error = None;
+        self.notice = Some(text);
+        self.invalidate_panel();
+    }
+
+    pub fn clear_notice(&mut self) {
+        if self.notice.take().is_some() {
+            self.invalidate_panel();
+        }
+    }
+
+    fn invalidate_panel(&mut self) {
         for screen in self.screens.values_mut() {
             screen.drawn_panel = None;
         }
@@ -447,12 +565,13 @@ impl Desktop {
         qh: &QueueHandle<Wm>,
     ) -> bool {
         match control {
-            Control::Apps | Control::Exit => {
+            Control::Apps | Control::Exit | Control::Quick(_) | Control::SessionMenu(_) => {
                 let Some(output) = output else { return false };
-                let kind = if control == Control::Apps {
-                    MenuKind::Apps
-                } else {
-                    MenuKind::Exit
+                let kind = match control {
+                    Control::Apps => MenuKind::Apps,
+                    Control::Quick(kind) => MenuKind::Quick(kind),
+                    Control::SessionMenu(project) => MenuKind::Session(project),
+                    _ => MenuKind::Exit,
                 };
                 if self
                     .popup
@@ -466,6 +585,9 @@ impl Desktop {
                 if kind == MenuKind::Apps {
                     self.apps = apps::catalog();
                 }
+                if let MenuKind::Quick(kind) = kind {
+                    self.quick.watch(Some(kind));
+                }
                 let layer = Layer::new(&self.compositor, &self.manager, qh, 2);
                 self.popup = Some(Popup {
                     layer,
@@ -477,6 +599,7 @@ impl Desktop {
                     selected: 0,
                     dirty: true,
                     size: (0, 0),
+                    volume_preview: None,
                 });
             }
             Control::Cancel => self.close_menu(),
@@ -522,14 +645,30 @@ impl Desktop {
             Control::Previous | Control::Next => {
                 if let Some(popup) = self.popup.as_mut() {
                     let step = popup.rows() as isize;
-                    popup.advance(if control == Control::Previous {
-                        -step
-                    } else {
-                        step
-                    });
+                    popup.advance(
+                        if control == Control::Previous {
+                            -step
+                        } else {
+                            step
+                        },
+                        &self.quick,
+                    );
                 }
             }
-            Control::Project(_) | Control::Cycle => self.close_menu(),
+            Control::Setting(operation) => {
+                if let Some(popup) = &mut self.popup {
+                    if let MenuKind::Quick(kind) = popup.kind {
+                        if self.quick.apply(kind, operation) {
+                            self.close_menu();
+                            return true;
+                        }
+                        popup.dirty = true;
+                    }
+                }
+            }
+            Control::Project(_) | Control::Cycle | Control::SessionCommand(_, _) => {
+                self.close_menu()
+            }
         }
         false
     }
@@ -556,6 +695,7 @@ impl Desktop {
                     panel,
                     size: (0, 0),
                     drawn_panel: None,
+                    drawn_status: None,
                 }
             });
             let (x, y) = output.position;
@@ -574,36 +714,58 @@ impl Desktop {
                 screen.size = output.dimensions;
                 screen.drawn_panel = None;
             }
-            if screen.drawn_panel.as_ref() != Some(state) {
+            if screen.drawn_panel.as_ref() != Some(state)
+                || screen.drawn_status.as_ref() != Some(&self.quick.status)
+            {
                 let picture = draw_panel(
                     &self.font,
                     width,
                     self.manager.version() >= 4,
                     state,
                     self.error.as_deref(),
+                    self.notice.as_deref(),
+                    &self.quick.status,
                 );
                 screen.panel.commit(&self.shm, &picture, qh)?;
                 screen.drawn_panel = Some(state.clone());
+                screen.drawn_status = Some(self.quick.status.clone());
             }
         }
         if let Some(popup) = &mut self.popup {
             if let Some((_, output)) = outputs.iter().find(|(id, _)| id == &popup.output) {
                 let (width, height) = output.dimensions;
-                let requested_height = if popup.kind == MenuKind::Exit {
-                    148
+                let requested_height = match popup.kind {
+                    MenuKind::Exit => 148,
+                    MenuKind::Session(_) => 50 + 3 * ROW + 8,
+                    _ => 124 + popup.len(&self.quick).clamp(1, 9) as i32 * ROW,
+                };
+                let max_width = if matches!(popup.kind, MenuKind::Session(_)) {
+                    280
                 } else {
-                    124 + popup.results.len().clamp(1, 9) as i32 * ROW
+                    400
                 };
                 let size = (
-                    (width - 20).clamp(1, 400),
+                    (width - 20).clamp(1, max_width),
                     (height - PANEL_HEIGHT - 16).clamp(1, requested_height),
                 );
                 let (x, y) = output.position;
-                popup.layer.node.set_position(x + 10, y + PANEL_HEIGHT + 8);
+                let left = match popup.kind {
+                    MenuKind::Quick(_) => x + (width - size.0 - 10).max(0),
+                    MenuKind::Session(project) => {
+                        let anchor = panel_buttons(width, self.manager.version() >= 4)
+                            .into_iter()
+                            .find_map(|((left, _, _, _), control)| {
+                                (control == Control::Project(project)).then_some(left)
+                            });
+                        x + anchor.unwrap_or(10).min((width - size.0 - 10).max(0))
+                    }
+                    _ => x + 10,
+                };
+                popup.layer.node.set_position(left, y + PANEL_HEIGHT + 8);
                 popup.layer.node.place_top();
                 if popup.dirty || popup.size != size {
                     popup.size = size;
-                    let picture = draw_popup(&self.font, &self.apps, popup);
+                    let picture = draw_popup(&self.font, &self.apps, popup, &self.quick);
                     popup.layer.commit(&self.shm, &picture, qh)?;
                     popup.dirty = false;
                 }
@@ -619,7 +781,7 @@ impl Desktop {
             .filter(|popup| &popup.layer.surface.id() == surface)
         {
             return popup
-                .controls()
+                .controls(&self.quick)
                 .into_iter()
                 .find(|(rect, _)| contains(*rect, point))
                 .map(|(_, control)| (control, Some(popup.output.clone())));
@@ -639,8 +801,56 @@ impl Desktop {
     fn key(&mut self, id: &ObjectId, key: u32) -> Option<Control> {
         let (sym, character) = self.input.get(id)?.keymap.as_ref()?.key(key);
         let popup = self.popup.as_mut().filter(|popup| &popup.seat == id)?;
+        if let MenuKind::Session(project) = popup.kind {
+            match sym {
+                keysyms::Escape => return Some(Control::Cancel),
+                keysyms::Return | keysyms::KP_Enter => {
+                    return Some(Control::SessionCommand(
+                        project,
+                        SESSION_ACTIONS[popup.selected].0,
+                    ));
+                }
+                keysyms::Up | keysyms::ISO_Left_Tab => popup.advance(-1, &self.quick),
+                keysyms::Down | keysyms::Tab => popup.advance(1, &self.quick),
+                _ => return None,
+            }
+            self.manager.manage_dirty();
+            return None;
+        }
         match sym {
             keysyms::Escape => return Some(Control::Cancel),
+            _ if matches!(popup.kind, MenuKind::Quick(_)) => {
+                let MenuKind::Quick(kind) = popup.kind else {
+                    unreachable!()
+                };
+                let selected = self
+                    .quick
+                    .entries(kind)
+                    .get(popup.selected)
+                    .map(|(_, action)| action);
+                match sym {
+                    keysyms::Return | keysyms::KP_Enter => {
+                        return selected
+                            .filter(|action| **action != Operation::VolumeSlider)
+                            .cloned()
+                            .map(Control::Setting);
+                    }
+                    keysyms::Left | keysyms::Right
+                        if selected == Some(&Operation::VolumeSlider) =>
+                    {
+                        let (volume, _) = self.quick.status.audio?;
+                        let delta = if sym == keysyms::Left { -5 } else { 5 };
+                        return Some(Control::Setting(Operation::SetVolume(
+                            (i16::from(volume) + delta).clamp(0, 100) as u8,
+                        )));
+                    }
+                    keysyms::Up | keysyms::ISO_Left_Tab => popup.advance(-1, &self.quick),
+                    keysyms::Down | keysyms::Tab => popup.advance(1, &self.quick),
+                    keysyms::Page_Up => popup.advance(-(popup.rows() as isize), &self.quick),
+                    keysyms::Page_Down => popup.advance(popup.rows() as isize, &self.quick),
+                    _ => return None,
+                }
+            }
             keysyms::Return | keysyms::KP_Enter => {
                 return if popup.kind == MenuKind::Exit {
                     Some(if popup.selected == 1 {
@@ -661,10 +871,10 @@ impl Desktop {
                 popup.dirty = true;
             }
             _ if popup.kind == MenuKind::Exit => return None,
-            keysyms::Up => popup.advance(-1),
-            keysyms::Down => popup.advance(1),
-            keysyms::Page_Up => popup.advance(-(popup.rows() as isize)),
-            keysyms::Page_Down => popup.advance(popup.rows() as isize),
+            keysyms::Up => popup.advance(-1, &self.quick),
+            keysyms::Down => popup.advance(1, &self.quick),
+            keysyms::Page_Up => popup.advance(-(popup.rows() as isize), &self.quick),
+            keysyms::Page_Down => popup.advance(popup.rows() as isize, &self.quick),
             keysyms::BackSpace => {
                 popup.query.pop();
                 popup.filter(&self.apps);
@@ -693,6 +903,8 @@ fn draw_panel(
     can_exit: bool,
     state: &PanelState,
     error: Option<&str>,
+    notice: Option<&str>,
+    status: &Status,
 ) -> paint::Canvas {
     let mut image = paint::Canvas::new(width, PANEL_HEIGHT, 2, PANEL);
     image.rect((0, 47, width, 1), EDGE);
@@ -737,21 +949,110 @@ fn draw_panel(
                 title_start = x + w + 14;
             }
             Control::Exit => image.text(font, "×", (x + 7, 31, x + w), 19.0, MUTED),
+            Control::Quick(kind) => draw_indicator(&mut image, font, x, y, kind, status),
             _ => {}
         }
     }
-    let title = error.unwrap_or(&state.title);
+    let title = error.or(notice).unwrap_or(&state.title);
     image.text(
         font,
         title,
-        (title_start, 30, width - 50),
+        (
+            title_start,
+            30,
+            width
+                - if width >= QUICK_MIN_WIDTH {
+                    QUICK_WIDTH + 49
+                } else {
+                    50
+                },
+        ),
         13.0,
-        if error.is_some() { 0xffb5a7 } else { MUTED },
+        if error.is_some() {
+            0xffb5a7
+        } else if notice.is_some() {
+            ACCENT
+        } else {
+            MUTED
+        },
     );
     image
 }
 
-fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup) -> paint::Canvas {
+fn draw_indicator(
+    image: &mut paint::Canvas,
+    font: &Font,
+    x: i32,
+    y: i32,
+    kind: Kind,
+    status: &Status,
+) {
+    let left = x + 7;
+    let top = y + 9;
+    match kind {
+        Kind::Wifi => {
+            let color = if status.wifi_connected {
+                ACCENT
+            } else if status.wifi == Some(true) {
+                INK
+            } else {
+                MUTED
+            };
+            image.rounded((left, top + 1, 16, 3), 1, color);
+            image.rounded((left + 3, top + 6, 10, 3), 1, color);
+            image.rounded((left + 6, top + 11, 4, 4), 2, color);
+        }
+        Kind::Bluetooth => {
+            let color = if status.bluetooth_connected {
+                ACCENT
+            } else if status.bluetooth == Some(true) {
+                INK
+            } else {
+                MUTED
+            };
+            image.rect((left + 7, top, 2, 16), color);
+            for offset in 0..5 {
+                image.rect((left + 7 + offset, top + offset, 2, 2), color);
+                image.rect((left + 11 - offset, top + 4 + offset, 2, 2), color);
+                image.rect((left + 7 + offset, top + 7 + offset, 2, 2), color);
+                image.rect((left + 11 - offset, top + 11 + offset, 2, 2), color);
+                image.rect((left + 3 + offset, top + 4 + offset, 2, 2), color);
+                image.rect((left + 3 + offset, top + 12 - offset, 2, 2), color);
+            }
+        }
+        Kind::Audio => {
+            let (volume, muted) = status
+                .audio
+                .map_or((String::from("–"), true), |(value, muted)| {
+                    (format!("{value}%"), muted)
+                });
+            let color = if muted { MUTED } else { INK };
+            image.rect((left, top + 5, 4, 7), color);
+            for offset in 0..5 {
+                image.rect(
+                    (left + 3 + offset, top + 5 - offset, 1, 7 + 2 * offset),
+                    color,
+                );
+            }
+            if !muted {
+                image.rounded((left + 10, top + 5, 2, 7), 1, color);
+                image.rounded((left + 13, top + 2, 2, 13), 1, color);
+            }
+            image.text(font, &volume, (left + 18, y + 22, x + 55), 11.0, color);
+        }
+    }
+}
+
+fn volume_track(width: i32) -> (i32, i32) {
+    (22, (width - 94).max(1))
+}
+
+fn volume_at(width: i32, x: i32) -> u8 {
+    let (left, track) = volume_track(width);
+    ((x - left).clamp(0, track) * 100 / track) as u8
+}
+
+fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> paint::Canvas {
     let (width, height) = popup.size;
     let mut image = paint::Canvas::new(width, height, 2, MENU);
     image.rect((0, 0, width, 2), ACCENT);
@@ -763,6 +1064,17 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup) -> paint::Canvas {
             (16, 66, width - 16),
             14.0,
             MUTED,
+        );
+    } else if let MenuKind::Quick(kind) = popup.kind {
+        image.text(font, kind.title(), (16, 32, width - 52), 19.0, INK);
+        image.text(font, quick.message(kind), (16, 58, width - 16), 13.0, MUTED);
+    } else if let MenuKind::Session(project) = popup.kind {
+        image.text(
+            font,
+            &format!("Project {}", project + 1),
+            (16, 32, width - 52),
+            19.0,
+            INK,
         );
     } else {
         image.text(font, "Applications", (14, 31, width - 52), 18.0, INK);
@@ -783,9 +1095,62 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup) -> paint::Canvas {
             );
         }
     }
-    for ((x, y, w, h), control) in popup.controls() {
+    for ((x, y, w, h), control) in popup.controls(quick) {
         let selected = matches!(control, Control::Launch(index) if popup.results.get(popup.selected) == Some(&index));
         let (text, background) = match control {
+            Control::SessionCommand(_, action) => {
+                let (index, (_, text)) = SESSION_ACTIONS
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (known, _))| action == *known)
+                    .unwrap();
+                (
+                    *text,
+                    if popup.selected == index {
+                        0x345664
+                    } else {
+                        BUTTON
+                    },
+                )
+            }
+            Control::Setting(ref operation) => {
+                let MenuKind::Quick(kind) = popup.kind else {
+                    continue;
+                };
+                let Some((label, _)) = quick
+                    .entries(kind)
+                    .iter()
+                    .find(|(_, item)| item == operation)
+                else {
+                    continue;
+                };
+                let selected = quick
+                    .entries(kind)
+                    .get(popup.selected)
+                    .is_some_and(|(_, item)| item == operation);
+                let background = if selected { 0x345664 } else { BUTTON };
+                if *operation == Operation::VolumeSlider {
+                    let volume = popup
+                        .volume_preview
+                        .or_else(|| quick.status.audio.map(|(value, _)| value))
+                        .unwrap_or(0);
+                    let (left, track) = volume_track(width);
+                    let filled = track * i32::from(volume.min(100)) / 100;
+                    image.rounded((x, y, w, h), 6, background);
+                    image.rounded((left, y + 14, track, 4), 2, EDGE);
+                    image.rounded((left, y + 14, filled, 4), 2, ACCENT);
+                    image.rounded((left + filled - 5, y + 11, 10, 10), 5, ACCENT);
+                    image.text(
+                        font,
+                        &format!("{volume}%"),
+                        (left + track + 12, y + 21, x + w - 4),
+                        13.0,
+                        INK,
+                    );
+                    continue;
+                }
+                (label.as_str(), background)
+            }
             Control::Launch(index) => (
                 apps[index].name.as_str(),
                 if selected { 0x345664 } else { BUTTON },
@@ -886,21 +1251,69 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
             wl_pointer::Event::Leave { .. } => {
                 input.surface = None;
                 input.pressed = None;
+                if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| &popup.seat == id) {
+                    if popup.volume_preview.take().is_some() {
+                        popup.dirty = true;
+                        wm.desktop.manager.manage_dirty();
+                    }
+                }
             }
             wl_pointer::Event::Motion {
                 surface_x,
                 surface_y,
                 ..
-            } => input.location = (surface_x as i32, surface_y as i32),
+            } => {
+                input.location = (surface_x as i32, surface_y as i32);
+                if input.pressed == Some(Control::Setting(Operation::VolumeSlider)) {
+                    if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| &popup.seat == id)
+                    {
+                        let preview = Some(volume_at(popup.size.0, input.location.0));
+                        if popup.volume_preview != preview {
+                            popup.volume_preview = preview;
+                            popup.dirty = true;
+                            wm.desktop.manager.manage_dirty();
+                        }
+                    }
+                }
+            }
             wl_pointer::Event::Button {
-                button: 0x110,
+                button,
                 state: WEnum::Value(state),
                 ..
-            } => {
+            } if matches!(button, 0x110 | 0x111) => {
                 let pressed = input.pressed.take();
                 let location = input.location;
                 let surface = input.surface.clone();
-                let target = surface.and_then(|surface| wm.desktop.hit(&surface, location));
+                if button == 0x110
+                    && state == wl_pointer::ButtonState::Released
+                    && pressed == Some(Control::Setting(Operation::VolumeSlider))
+                {
+                    if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| {
+                        &popup.seat == id
+                            && popup.kind == MenuKind::Quick(Kind::Audio)
+                            && surface.as_ref() == Some(&popup.layer.surface.id())
+                    }) {
+                        let volume = volume_at(popup.size.0, location.0);
+                        let output = popup.output.clone();
+                        popup.volume_preview = None;
+                        Desktop::queue_control(
+                            wm,
+                            id,
+                            Control::Setting(Operation::SetVolume(volume)),
+                            Some(output),
+                        );
+                    }
+                    return;
+                }
+                let target = surface
+                    .and_then(|surface| wm.desktop.hit(&surface, location))
+                    .and_then(|(control, output)| match (button, control) {
+                        (0x111, Control::Project(project)) => {
+                            Some((Control::SessionMenu(project), output))
+                        }
+                        (0x110, control) => Some((control, output)),
+                        _ => None,
+                    });
                 if let Some((control, output)) = target {
                     if state == wl_pointer::ButtonState::Pressed {
                         wm.desktop.input.get_mut(id).unwrap().pressed = Some(control);
@@ -915,10 +1328,10 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 ..
             } => {
                 if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| {
-                    popup.kind == MenuKind::Apps
+                    popup.kind != MenuKind::Exit
                         && input.surface.as_ref() == Some(&popup.layer.surface.id())
                 }) {
-                    popup.advance(if value > 0.0 { 1 } else { -1 });
+                    popup.advance(if value > 0.0 { 1 } else { -1 }, &wm.desktop.quick);
                     wm.desktop.manager.manage_dirty();
                 }
             }
