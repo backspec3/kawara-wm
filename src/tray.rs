@@ -5,12 +5,7 @@ use crate::{
     image::Rgba,
     log,
 };
-use std::{
-    collections::HashMap,
-    env,
-    path::{Path, PathBuf},
-    sync::mpsc::Receiver,
-};
+use std::{collections::HashMap, sync::mpsc::Receiver};
 use zbus::{
     blocking::Connection,
     zvariant::{OwnedObjectPath, OwnedValue, Value},
@@ -344,7 +339,9 @@ fn fetch(
         .and_then(|pixmaps| best_pixmap(&pixmaps))
         .or_else(|| {
             (!icon_name.is_empty())
-                .then(|| find_icon(&icon_name, Some(&string("IconThemePath"))))
+                .then(|| {
+                    crate::icons::find(&icon_name, Some(&string("IconThemePath")), ICON_PIXELS)
+                })
                 .flatten()
         })
         .map(|icon| icon.resize(ICON_PIXELS, ICON_PIXELS));
@@ -385,79 +382,6 @@ fn best_pixmap(pixmaps: &[(i32, i32, Vec<u8>)]) -> Option<Rgba> {
             }
         })?;
     Rgba::from_argb_be(*width as u32, *height as u32, data)
-}
-
-fn data_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(home) = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-    {
-        dirs.push(home);
-    }
-    let system = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    dirs.extend(
-        system
-            .split(':')
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from),
-    );
-    dirs
-}
-
-/// Looks up a PNG icon by name in the icon themes. SVG-only icons are not supported.
-pub fn find_icon(name: &str, theme_path: Option<&str>) -> Option<Rgba> {
-    let path = Path::new(name);
-    if path.is_absolute() {
-        return crate::image::load(path).ok();
-    }
-    let file = format!("{name}.png");
-    let mut roots = Vec::new();
-    if let Some(theme_path) = theme_path.filter(|path| !path.is_empty()) {
-        roots.push(PathBuf::from(theme_path));
-    }
-    for dir in data_dirs() {
-        roots.push(dir.join("icons"));
-    }
-    const SIZES: [&str; 9] = [
-        "32x32", "48x48", "36x36", "64x64", "24x24", "22x22", "128x128", "16x16", "256x256",
-    ];
-    const THEMES: [&str; 5] = ["hicolor", "Adwaita", "breeze", "Papirus", "elementary"];
-    for root in &roots {
-        if let Some(image) = root
-            .join(&file)
-            .is_file()
-            .then(|| crate::image::load(&root.join(&file)).ok())
-            .flatten()
-        {
-            return Some(image);
-        }
-        for theme in THEMES {
-            for size in SIZES {
-                let base = root.join(theme).join(size);
-                let Ok(categories) = std::fs::read_dir(&base) else {
-                    continue;
-                };
-                for category in categories.flatten() {
-                    let candidate = category.path().join(&file);
-                    if candidate.is_file() {
-                        if let Ok(image) = crate::image::load(&candidate) {
-                            return Some(image);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for dir in data_dirs() {
-        let candidate = dir.join("pixmaps").join(&file);
-        if candidate.is_file() {
-            if let Ok(image) = crate::image::load(&candidate) {
-                return Some(image);
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]

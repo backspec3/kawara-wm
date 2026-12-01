@@ -7,6 +7,7 @@ mod config;
 mod desktop;
 mod events;
 mod gamma;
+mod icons;
 mod idle;
 mod image;
 mod input;
