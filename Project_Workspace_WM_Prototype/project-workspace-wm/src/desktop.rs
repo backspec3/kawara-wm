@@ -44,6 +44,7 @@ const MENU: u32 = 0x1b2939;
 const ROW: i32 = 34;
 const QUICK_WIDTH: i32 = 128;
 const QUICK_MIN_WIDTH: i32 = 300;
+const TOUCHPAD_PROJECT_STEP: f64 = 24.0;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Control {
@@ -111,6 +112,18 @@ fn panel_buttons(width: i32, can_exit: bool) -> Vec<(Rect, Control)> {
         buttons.push(((width - 38, 7, 28, 34), Control::Exit));
     }
     buttons
+}
+
+fn over_projects(width: i32, can_exit: bool, x: i32) -> bool {
+    let mut projects =
+        panel_buttons(width, can_exit)
+            .into_iter()
+            .filter_map(|((left, _, width, _), control)| {
+                matches!(control, Control::Project(_)).then_some((left, left + width))
+            });
+    projects.next().is_some_and(|(left, right)| {
+        x >= left && x < projects.next_back().map_or(right, |(_, right)| right)
+    })
 }
 
 struct Layer {
@@ -261,8 +274,53 @@ struct Input {
     surface: Option<ObjectId>,
     location: Point,
     pressed: Option<Control>,
+    project_scroll: ProjectScroll,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     keymap: Option<KeyboardState>,
+}
+
+#[derive(Default)]
+struct ProjectScroll {
+    distance: f64,
+    wheel: Option<i32>,
+    wheel_remainder: i32,
+    distance_remainder: f64,
+    stopped: bool,
+}
+
+impl ProjectScroll {
+    fn has_event(&self) -> bool {
+        self.distance != 0.0 || self.wheel.is_some() || self.stopped
+    }
+
+    fn add_wheel(&mut self, units: i32) {
+        self.wheel = Some(self.wheel.unwrap_or(0).saturating_add(units));
+    }
+
+    fn frame(&mut self, over_projects: bool) -> i32 {
+        if !over_projects {
+            *self = Self::default();
+            return 0;
+        }
+        let distance = std::mem::take(&mut self.distance);
+        let steps = if let Some(units) = self.wheel.take() {
+            self.distance_remainder = 0.0;
+            let total = self.wheel_remainder.saturating_add(units);
+            self.wheel_remainder = total % 120;
+            total / 120
+        } else if distance != 0.0 {
+            self.wheel_remainder = 0;
+            let total = self.distance_remainder + distance;
+            self.distance_remainder = total % TOUCHPAD_PROJECT_STEP;
+            (total / TOUCHPAD_PROJECT_STEP) as i32
+        } else {
+            0
+        };
+        if std::mem::take(&mut self.stopped) {
+            self.distance_remainder = 0.0;
+        }
+        steps
+    }
 }
 
 impl Input {
@@ -275,6 +333,7 @@ impl Input {
         }
         self.surface = None;
         self.pressed = None;
+        self.project_scroll = ProjectScroll::default();
     }
 
     fn release_keyboard(&mut self) {
@@ -440,7 +499,20 @@ impl Desktop {
     }
 
     pub fn bind_seat(&mut self, id: ObjectId, name: u32, qh: &QueueHandle<Wm>) {
-        let seat = self.registry.bind(name, 5, qh, id.clone());
+        let version = self
+            .registry
+            .data::<GlobalListContents>()
+            .and_then(|contents| {
+                contents.with_list(|globals| {
+                    globals
+                        .iter()
+                        .find(|global| global.name == name)
+                        .map(|global| global.version)
+                })
+            })
+            .unwrap_or(5)
+            .min(8);
+        let seat = self.registry.bind(name, version, qh, id.clone());
         self.input.insert(
             id,
             Input {
@@ -450,6 +522,7 @@ impl Desktop {
                 surface: None,
                 location: (0, 0),
                 pressed: None,
+                project_scroll: ProjectScroll::default(),
                 keyboard: None,
                 keymap: None,
             },
@@ -1251,6 +1324,7 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
             wl_pointer::Event::Leave { .. } => {
                 input.surface = None;
                 input.pressed = None;
+                input.project_scroll = ProjectScroll::default();
                 if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| &popup.seat == id) {
                     if popup.volume_preview.take().is_some() {
                         popup.dirty = true;
@@ -1333,6 +1407,36 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 }) {
                     popup.advance(if value > 0.0 { 1 } else { -1 }, &wm.desktop.quick);
                     wm.desktop.manager.manage_dirty();
+                } else {
+                    input.project_scroll.distance += value;
+                }
+            }
+            wl_pointer::Event::AxisDiscrete {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                discrete,
+            } => input.project_scroll.add_wheel(discrete.saturating_mul(120)),
+            wl_pointer::Event::AxisValue120 {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                value120,
+            } => input.project_scroll.add_wheel(value120),
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(wl_pointer::Axis::VerticalScroll),
+                ..
+            } => input.project_scroll.stopped = true,
+            wl_pointer::Event::Frame => {
+                if !input.project_scroll.has_event() {
+                    return;
+                }
+                let can_exit = wm.desktop.manager.version() >= 4;
+                let over_projects = wm.desktop.screens.values().any(|screen| {
+                    input.surface.as_ref() == Some(&screen.panel.surface.id())
+                        && over_projects(screen.size.0, can_exit, input.location.0)
+                });
+                let steps = input.project_scroll.frame(over_projects);
+                if steps != 0 {
+                    wm.pending_actions
+                        .push((id.clone(), Action::StepProject(steps)));
+                    wm.desktop.manager.manage_dirty();
                 }
             }
             _ => {}
@@ -1409,3 +1513,43 @@ wayland_client::delegate_noop!(Wm: ignore wp_viewporter::WpViewporter);
 wayland_client::delegate_noop!(Wm: ignore wp_viewport::WpViewport);
 wayland_client::delegate_noop!(Wm: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
 wayland_client::delegate_noop!(Wm: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectScroll;
+
+    #[test]
+    fn wheel_distance_and_detents_in_the_same_frame_count_once() {
+        let mut scroll = ProjectScroll::default();
+        for _ in 0..2 {
+            scroll.distance = 18.0;
+            scroll.add_wheel(40);
+            assert_eq!(scroll.frame(true), 0);
+        }
+        scroll.distance = 18.0;
+        scroll.add_wheel(40);
+        assert_eq!(scroll.frame(true), 1);
+        scroll.distance = -12.0;
+        scroll.add_wheel(-240);
+        assert_eq!(scroll.frame(true), -2);
+    }
+
+    #[test]
+    fn smooth_scroll_accumulates_and_resets_when_leaving_or_stopping() {
+        let mut scroll = ProjectScroll {
+            distance: 20.0,
+            ..ProjectScroll::default()
+        };
+        assert_eq!(scroll.frame(true), 0);
+        scroll.distance = 8.0;
+        assert_eq!(scroll.frame(true), 1);
+        scroll.distance = 20.0;
+        assert_eq!(scroll.frame(false), 0);
+        scroll.distance = 20.0;
+        assert_eq!(scroll.frame(true), 0);
+        scroll.stopped = true;
+        assert_eq!(scroll.frame(true), 0);
+        scroll.distance = 6.0;
+        assert_eq!(scroll.frame(true), 0);
+    }
+}

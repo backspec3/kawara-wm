@@ -10,7 +10,7 @@ mod transition;
 use desktop::{Control, Desktop, PanelState, PANEL_HEIGHT};
 use session::{Pending, Placement, Restore, Session};
 use tiling::{tiles, work_area, Tile};
-use transition::{Frame, Transition};
+use transition::{step_project, Direction, Frame, Transition};
 
 use protocol::{
     window_management::{
@@ -252,6 +252,7 @@ enum Action {
     Focus(ObjectId),
     Close(ObjectId),
     SwitchProject(usize),
+    StepProject(i32),
     SendToProject(usize),
     NextOutput,
     CloseFocused,
@@ -486,6 +487,13 @@ impl Wm {
     }
 
     fn switch_project(&mut self, project: usize) {
+        self.switch_project_with_direction(
+            project,
+            Direction::shortest(self.active_project, project),
+        );
+    }
+
+    fn switch_project_with_direction(&mut self, project: usize, direction: Direction) {
         self.desktop.close_menu();
         if project != self.active_project {
             self.desktop.clear_notice();
@@ -496,7 +504,7 @@ impl Wm {
             self.transition = (self.animations
                 && members.clone().any(|window| window.dimensions.0 > 0)
                 && !members.any(|window| window.fullscreen))
-            .then(|| Transition::new(from, project, Instant::now()));
+            .then(|| Transition::new(from, project, Instant::now(), direction));
             self.active_project = project;
             self.launch_focus = None;
             self.restore_focus();
@@ -967,6 +975,15 @@ impl Wm {
                 Action::SwitchProject(project) | Action::Desktop(Control::Project(project), _) => {
                     self.switch_project(project);
                 }
+                Action::StepProject(steps) => {
+                    let project = step_project(self.active_project, steps);
+                    let direction = if steps > 0 {
+                        Direction::Forward
+                    } else {
+                        Direction::Backward
+                    };
+                    self.switch_project_with_direction(project, direction);
+                }
                 Action::CycleWindow | Action::Desktop(Control::Cycle, _) => {
                     let next = self.next_window(state);
                     self.desktop.close_menu();
@@ -1154,6 +1171,16 @@ impl Wm {
                 ]
             });
             for (key, modifiers, action) in projects.chain([
+                (
+                    xkbcommon_dl::keysyms::Down,
+                    modifiers,
+                    Action::StepProject(1),
+                ),
+                (
+                    xkbcommon_dl::keysyms::Up,
+                    modifiers,
+                    Action::StepProject(-1),
+                ),
                 (u32::from(b'm'), modifiers, Action::NextOutput),
                 (
                     u32::from(b's'),

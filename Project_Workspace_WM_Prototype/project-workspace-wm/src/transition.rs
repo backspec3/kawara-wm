@@ -1,13 +1,42 @@
-use crate::{Clip, Point};
+use crate::{Clip, Point, PROJECT_COUNT};
 use std::time::{Duration, Instant};
 
 const DURATION: Duration = Duration::from_millis(150);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Forward,
+    Backward,
+}
+
+impl Direction {
+    pub fn shortest(from: usize, to: usize) -> Self {
+        let forward = (to + PROJECT_COUNT - from) % PROJECT_COUNT;
+        if forward <= PROJECT_COUNT / 2 {
+            Self::Forward
+        } else {
+            Self::Backward
+        }
+    }
+
+    fn sign(self) -> f64 {
+        match self {
+            Self::Forward => 1.0,
+            Self::Backward => -1.0,
+        }
+    }
+}
+
+pub fn step_project(current: usize, steps: i32) -> usize {
+    (current + steps.rem_euclid(PROJECT_COUNT as i32) as usize) % PROJECT_COUNT
+}
+
 pub struct Transition {
     from: usize,
     to: usize,
     start: Instant,
+    direction: Direction,
 }
 
 pub struct Frame {
@@ -18,8 +47,13 @@ pub struct Frame {
 }
 
 impl Transition {
-    pub fn new(from: usize, to: usize, start: Instant) -> Self {
-        Self { from, to, start }
+    pub fn new(from: usize, to: usize, start: Instant, direction: Direction) -> Self {
+        Self {
+            from,
+            to,
+            start,
+            direction,
+        }
     }
 
     pub fn frame(&self, now: Instant) -> Option<Frame> {
@@ -31,7 +65,7 @@ impl Transition {
         Some(Frame {
             from: self.from,
             front: if progress < 0.5 { self.from } else { self.to },
-            direction: if self.to > self.from { 1.0 } else { -1.0 },
+            direction: self.direction.sign(),
             progress: progress * progress * (3.0 - 2.0 * progress),
         })
     }
@@ -73,7 +107,7 @@ mod tests {
     #[test]
     fn projects_trade_layers_and_move_in_opposite_directions() {
         let start = Instant::now();
-        let transition = Transition::new(0, 1, start);
+        let transition = Transition::new(0, 1, start, Direction::Forward);
         let size = (1280, 720);
         let first = transition.frame(start).unwrap();
         assert_eq!(first.front, 0);
@@ -86,12 +120,22 @@ mod tests {
         assert_eq!(middle.offset(1, size), (16, 7));
         assert!(transition.frame(start + DURATION).is_none());
         assert_eq!(
-            Transition::new(1, 0, start)
+            Transition::new(1, 0, start, Direction::Backward)
                 .frame(start)
                 .unwrap()
                 .offset(0, size),
             (-32, 14)
         );
+    }
+
+    #[test]
+    fn project_steps_and_direct_animation_directions_wrap() {
+        assert_eq!(step_project(8, 1), 0);
+        assert_eq!(step_project(0, -1), 8);
+        assert_eq!(step_project(8, 3), 2);
+        assert_eq!(Direction::shortest(8, 0), Direction::Forward);
+        assert_eq!(Direction::shortest(0, 8), Direction::Backward);
+        assert_eq!(Direction::shortest(1, 7), Direction::Backward);
     }
 
     #[test]
