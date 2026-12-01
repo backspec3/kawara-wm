@@ -58,6 +58,12 @@
 # end = "06:30"
 # temperature = 4000
 
+[game_mode]
+# project = 9              # ゲームを置いて表示するプロジェクト
+# keep = ["steam", "steam_app_*", "gamescope*", "heroic", "com.heroicgameslauncher.hgl", "lutris", "net.lutris.Lutris"]
+#                          # ゲームモード開始時に閉じない窓（app_id。* が使えます）
+# steam_rules = true       # Steam のゲームをゲーム用プロジェクトへ、Steam の小窓は浮かせる
+
 [commands]
 # lock = "swaylock -c 101927"
 # polkit_agent = "auto"    # auto / none / コマンド

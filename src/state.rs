@@ -23,6 +23,8 @@ pub struct RuntimeState {
     pub active_project: usize,
     pub layouts: Vec<(LayoutKind, f32)>,
     pub windows: HashMap<String, WindowState>,
+    #[serde(default)]
+    pub game_mode: bool,
 }
 
 pub fn path() -> Option<PathBuf> {

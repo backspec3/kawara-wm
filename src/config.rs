@@ -24,6 +24,7 @@ pub struct Config {
     pub idle: Idle,
     pub night_light: NightLight,
     pub commands: Commands,
+    pub game_mode: GameMode,
     pub autostart: Vec<String>,
     pub bindings: BTreeMap<String, String>,
     #[serde(rename = "rule")]
@@ -323,6 +324,55 @@ impl Default for Commands {
     }
 }
 
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GameMode {
+    /// The project games are placed in and shown on (1–9).
+    pub project: usize,
+    /// Windows kept open when game mode starts (app_id patterns, `*` allowed).
+    pub keep: Vec<String>,
+    /// Put Steam games on the game project and float Steam's small windows.
+    pub steam_rules: bool,
+}
+
+impl Default for GameMode {
+    fn default() -> Self {
+        Self {
+            project: PROJECT_COUNT,
+            keep: [
+                "steam",
+                "steam_app_*",
+                "gamescope*",
+                "heroic",
+                "com.heroicgameslauncher.hgl",
+                "lutris",
+                "net.lutris.Lutris",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            steam_rules: true,
+        }
+    }
+}
+
+impl GameMode {
+    pub fn keeps(&self, app_id: Option<&str>) -> bool {
+        app_id.is_some_and(|id| self.keep.iter().any(|pattern| glob(pattern, id)))
+    }
+}
+
+/// Steam's own windows other than the main window (friends list, settings, sign-in,
+/// notifications) are small and float better than they tile.
+pub fn is_steam_popup(app_id: Option<&str>, title: &str) -> bool {
+    app_id.is_some_and(|id| id.eq_ignore_ascii_case("steam"))
+        && !title.is_empty()
+        && title != "Steam"
+}
+
+pub fn is_steam_game(app_id: Option<&str>) -> bool {
+    app_id.is_some_and(|id| id.starts_with("steam_app_"))
+}
+
 #[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rule {
@@ -460,6 +510,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     config.appearance.cursor_size = config.appearance.cursor_size.clamp(8, 256);
     config.keyboard.repeat_rate = config.keyboard.repeat_rate.clamp(0, 200);
     config.keyboard.repeat_delay = config.keyboard.repeat_delay.clamp(0, 5000);
+    if !(1..=PROJECT_COUNT).contains(&config.game_mode.project) {
+        return Err(format!("game_mode project must be 1–{PROJECT_COUNT}"));
+    }
     for rule in &config.rules {
         if rule
             .project
@@ -642,6 +695,7 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
         ("media", "previous") => Action::Media(MediaKey::Previous),
         ("media", "stop") => Action::Media(MediaKey::Stop),
         ("night-light", "") => Action::NightLight,
+        ("game-mode", "") => Action::GameMode,
         ("keyboard-layout", "" | "next") => Action::KeyboardLayout,
         ("reload-config", "") => Action::ReloadConfig,
         _ => return Err(format!("unknown action {text:?}")),
@@ -682,6 +736,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("Super+N", "notifications"),
     ("Super+Shift+N", "dismiss-notifications"),
     ("Super+Alt+N", "night-light"),
+    ("Super+Alt+G", "game-mode"),
     ("Super+Alt+Space", "keyboard-layout next"),
     ("Super+Alt+R", "reload-config"),
     ("Print", "screenshot"),
@@ -821,6 +876,20 @@ mod tests {
             configured.with_system_defaults().layout.as_deref(),
             Some("us")
         );
+    }
+
+    #[test]
+    fn recognises_games_and_steam_windows() {
+        let game = GameMode::default();
+        assert!(game.keeps(Some("steam_app_1091500")));
+        assert!(game.keeps(Some("steam")));
+        assert!(!game.keeps(Some("code")));
+        assert!(!game.keeps(None));
+        assert!(is_steam_game(Some("steam_app_570")));
+        assert!(is_steam_popup(Some("steam"), "Friends List"));
+        assert!(!is_steam_popup(Some("steam"), "Steam"));
+        assert!(!is_steam_popup(Some("steam"), ""));
+        assert!(parse("[game_mode]\nproject = 0").is_err());
     }
 
     #[test]

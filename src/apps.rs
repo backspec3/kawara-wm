@@ -12,6 +12,8 @@ use std::{
 pub struct App {
     pub name: String,
     pub id: Option<String>,
+    /// The icon name or path from the desktop file.
+    pub icon: Option<String>,
     window_class: Option<String>,
     name_key: String,
     search: String,
@@ -78,22 +80,26 @@ fn entries(for_session: bool) -> Vec<App> {
             let default_generic = entry.desktop_entry("GenericName").unwrap_or_default();
             let keywords = format!("{generic} {default_name} {default_generic} {}", entry.appid);
             let window_class = entry.startup_wm_class().map(str::to_owned);
+            let icon = entry
+                .icon()
+                .map(str::to_owned)
+                .filter(|icon| !icon.is_empty());
             let id = entry.appid;
             let mut app = App::new(name, &keywords, Some(entry.path));
             app.id = Some(id);
+            app.icon = icon;
             app.window_class = window_class;
             Some(app)
         })
         .collect();
     apps.sort_by(|a, b| a.name_key.cmp(&b.name_key));
-    apps.insert(
-        0,
-        App::new(
-            crate::locale::text("Terminal", "端末").into(),
-            "terminal shell console",
-            None,
-        ),
+    let mut terminal = App::new(
+        crate::locale::text("Terminal", "端末").into(),
+        "terminal shell console",
+        None,
     );
+    terminal.icon = Some("utilities-terminal".into());
+    apps.insert(0, terminal);
     apps
 }
 
@@ -146,7 +152,9 @@ pub fn launch_session_app(apps: &[App], placement: &crate::session::Placement) -
     spawn(program, &[])
 }
 
-pub fn search(apps: &[App], query: &str) -> Vec<usize> {
+/// Indices of the apps matching `query`: better name matches first, then apps launched
+/// often and recently, then alphabetical order.
+pub fn search(apps: &[App], query: &str, history: &crate::launches::History) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     let words: Vec<_> = query.split_whitespace().collect();
     let mut ranked: Vec<_> = apps
@@ -165,11 +173,12 @@ pub fn search(apps: &[App], query: &str) -> Vec<usize> {
             } else {
                 3
             };
-            Some((rank, index))
+            let score = history.score(&app.key());
+            Some((rank, std::cmp::Reverse((score * 1000.0) as u64), index))
         })
         .collect();
     ranked.sort_unstable();
-    ranked.into_iter().map(|(_, index)| index).collect()
+    ranked.into_iter().map(|(_, _, index)| index).collect()
 }
 
 pub fn reap_child(child: Child) {
@@ -241,13 +250,29 @@ pub fn terminal() -> io::Result<()> {
     Ok(())
 }
 
+/// The launch history key of the built-in Terminal entry.
+pub fn terminal_key() -> String {
+    format!(
+        "kawarawm:{}",
+        crate::locale::text("Terminal", "端末").to_lowercase()
+    )
+}
+
 impl App {
+    /// A stable key for the launch history.
+    pub fn key(&self) -> String {
+        self.id
+            .clone()
+            .unwrap_or_else(|| format!("kawarawm:{}", self.name_key))
+    }
+
     fn new(name: String, keywords: &str, desktop_file: Option<PathBuf>) -> Self {
         let name_key = name.to_lowercase();
         let search = format!("{name_key} {}", keywords.to_lowercase());
         Self {
             name,
             id: None,
+            icon: None,
             window_class: None,
             name_key,
             search,
@@ -268,6 +293,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::{search, App};
+    use crate::launches::History;
 
     #[test]
     fn matching_display_name_precedes_a_match_in_the_desktop_id() {
@@ -276,8 +302,29 @@ mod tests {
             App::new("Thunar File Manager".into(), "thunar", None),
             App::new("Thunar Preferences".into(), "thunar-settings", None),
         ];
-        assert_eq!(search(&apps, "THUNAR"), [1, 2, 0]);
-        assert_eq!(search(&apps, "file manager"), [1]);
-        assert_eq!(search(&apps, "rename"), [0]);
+        let history = History::default();
+        assert_eq!(search(&apps, "THUNAR", &history), [1, 2, 0]);
+        assert_eq!(search(&apps, "file manager", &history), [1]);
+        assert_eq!(search(&apps, "rename", &history), [0]);
+    }
+
+    #[test]
+    fn launch_history_orders_equal_matches() {
+        let apps = [
+            App::new("Alpha".into(), "", None),
+            App::new("Beta".into(), "", None),
+            App::new("Gamma".into(), "", None),
+        ];
+        let mut history = History::default();
+        history.record_at(&apps[2].key(), u64::MAX / 2);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        history.record_at(&apps[1].key(), now);
+        history.record_at(&apps[1].key(), now);
+        assert_eq!(search(&apps, "", &history)[0], 1);
+        // A better name match still wins over history.
+        assert_eq!(search(&apps, "alpha", &history), [0]);
     }
 }

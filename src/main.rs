@@ -11,6 +11,7 @@ mod icons;
 mod idle;
 mod image;
 mod input;
+mod launches;
 mod locale;
 mod log;
 mod media;
@@ -389,6 +390,7 @@ enum Action {
     Screenshot(ScreenshotKind),
     Media(MediaKey),
     NightLight,
+    GameMode,
     KeyboardLayout,
     DismissNotifications,
     ReloadConfig,
@@ -444,6 +446,7 @@ struct Wm {
     saved_state: Option<state::RuntimeState>,
     written_state: String,
     internal_actions: HashMap<u32, PathBuf>,
+    game_mode: bool,
     finished: bool,
 }
 
@@ -509,6 +512,7 @@ impl Wm {
             .or(self.outputs.first())
             .map(|(id, _)| id.clone());
 
+        let mut games = Vec::new();
         for id in std::mem::take(&mut self.pending_windows) {
             if !self.windows.contains_key(&id) {
                 continue;
@@ -556,6 +560,16 @@ impl Wm {
                         let window = &self.windows[&id];
                         (window.app_id.clone(), window.title.clone())
                     };
+                    if self.config.game_mode.steam_rules {
+                        let window = self.windows.get_mut(&id).unwrap();
+                        if config::is_steam_game(app_id.as_deref()) {
+                            window.project = self.config.game_mode.project - 1;
+                            games.push((id.clone(), window.project));
+                            rule_focus = false;
+                        } else if config::is_steam_popup(app_id.as_deref(), &title) {
+                            window.floating = true;
+                        }
+                    }
                     let rules: Vec<_> = self
                         .config
                         .rules
@@ -618,6 +632,20 @@ impl Wm {
             }
             self.stack.push(id);
             self.restack = true;
+        }
+        // Show a game that just started and give it the keyboard.
+        for (id, project) in games {
+            if !self.windows.contains_key(&id) {
+                continue;
+            }
+            for (_, state) in self.seats.values_mut() {
+                state.last_focus[project] = Some(id.clone());
+                if state.focused.is_some() {
+                    state.focused = None;
+                }
+            }
+            self.switch_project(project);
+            self.restore_focus();
         }
     }
 
@@ -756,7 +784,16 @@ impl Wm {
     }
 
     fn save_session(&self, seat: &ObjectId, project: usize) -> io::Result<usize> {
-        let windows = self.project_windows(project);
+        self.save_windows(seat, project, &self.project_windows(project))
+    }
+
+    /// Saves `windows` (top-level windows of `project`, in layout order) as the project session.
+    fn save_windows(
+        &self,
+        seat: &ObjectId,
+        project: usize,
+        windows: &[ObjectId],
+    ) -> io::Result<usize> {
         if windows.is_empty() {
             return Err(io::Error::other(locale::text(
                 "No windows to save in this project",
@@ -1524,6 +1561,21 @@ impl Wm {
                 }
             }
             Action::ReloadConfig => self.reload_config(),
+            Action::GameMode | Action::Desktop(Control::GameMode, _) => {
+                if self.game_mode {
+                    self.desktop.close_menu();
+                    self.stop_game_mode();
+                } else {
+                    let output = self.preferred_output(&self.seats[seat].1);
+                    self.desktop.close_menu();
+                    self.desktop
+                        .control(Control::AskGameMode, seat.clone(), output, qh);
+                }
+            }
+            Action::Desktop(Control::StartGameMode, _) => {
+                self.desktop.close_menu();
+                self.start_game_mode(seat);
+            }
             Action::Desktop(control, output) => self.desktop_control(seat, control, output, qh),
             _ => {}
         }
@@ -1674,6 +1726,61 @@ impl Wm {
                 bus.notification_closed(notification.id, reason as u32);
             }
         }
+    }
+
+    /// Saves every project without its games and asks the other apps to close, then shows
+    /// the game project.
+    fn start_game_mode(&mut self, seat: &ObjectId) {
+        let game = self.config.game_mode.clone();
+        let mut projects = 0;
+        let mut windows = 0;
+        for project in 0..PROJECT_COUNT {
+            let others: Vec<ObjectId> = self
+                .project_windows(project)
+                .into_iter()
+                .filter(|id| !game.keeps(self.windows[id].app_id.as_deref()))
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            match self.save_windows(seat, project, &others) {
+                Ok(count) => {
+                    for id in &others {
+                        self.windows[id].handle.close();
+                    }
+                    projects += 1;
+                    windows += count;
+                }
+                // Keep the apps of a project whose layout could not be saved.
+                Err(error) => self.desktop.error(error),
+            }
+        }
+        self.game_mode = true;
+        self.desktop.game_mode = true;
+        self.desktop.refresh_popup();
+        self.switch_project(game.project - 1);
+        self.desktop.notice_with_body(
+            locale::text("Game mode on", "ゲームモードを開始しました").into(),
+            if locale::japanese() {
+                format!("{projects} 個のプロジェクト（窓 {windows} 個）を保存して閉じました。")
+            } else {
+                format!("Saved and closed {windows} windows in {projects} projects.")
+            },
+        );
+    }
+
+    fn stop_game_mode(&mut self) {
+        self.game_mode = false;
+        self.desktop.game_mode = false;
+        self.desktop.refresh_popup();
+        self.desktop.notice_with_body(
+            locale::text("Game mode off", "ゲームモードを終了しました").into(),
+            locale::text(
+                "Restore closed projects by right-clicking their numbers.",
+                "閉じたプロジェクトは番号の右クリックから復元できます。",
+            )
+            .into(),
+        );
     }
 
     fn set_layout(&mut self, kind: LayoutKind) {
@@ -2070,6 +2177,7 @@ impl Wm {
             active_project: self.active_project,
             layouts: self.layouts.to_vec(),
             windows,
+            game_mode: self.game_mode,
         });
         if encoded != self.written_state {
             if let Err(error) = state::save(&encoded) {
@@ -2423,6 +2531,7 @@ impl Wm {
             unread: self.desktop.notifications.unread,
             dnd: self.desktop.notifications.do_not_disturb,
             night_light: self.night_light.active(),
+            game_mode: self.game_mode,
         }
     }
 
@@ -3454,9 +3563,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         saved_state,
         written_state: String::new(),
         internal_actions: HashMap::new(),
+        game_mode: false,
         finished: false,
         manager: manager.clone(),
     };
+    wm.game_mode = wm.saved_state.as_ref().is_some_and(|state| state.game_mode);
+    wm.desktop.game_mode = wm.game_mode;
     wm.apply_config(config, config_error);
     if wm.config.idle.lock_before_sleep {
         if let Some(system) = &wm.system_bus {

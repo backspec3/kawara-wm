@@ -58,6 +58,8 @@ const ROW: i32 = 34;
 const QUICK_MIN_WIDTH: i32 = 300;
 const TOUCHPAD_PROJECT_STEP: f64 = 24.0;
 const TOAST_WIDTH: i32 = 340;
+/// Launcher icons: 22 logical pixels at the panel's scale of two.
+const APP_ICON_PIXELS: u32 = 44;
 const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
@@ -71,6 +73,10 @@ pub enum Control {
     SessionCommand(usize, SessionAction),
     Power,
     AskPower(PowerAction),
+    /// Panel button or menu row: start game mode (after a confirmation) or end it.
+    GameMode,
+    AskGameMode,
+    StartGameMode,
     RunPower(PowerAction),
     Cancel,
     Launch(usize),
@@ -96,10 +102,23 @@ pub enum Control {
     ClipboardPick(usize),
     ClipboardClear,
     Tray(usize),
-    TrayActivate { key: String, x: i32, y: i32 },
-    TraySecondary { key: String, x: i32, y: i32 },
-    TrayMenu { key: String },
-    TrayMenuItem { key: String, id: i32 },
+    TrayActivate {
+        key: String,
+        x: i32,
+        y: i32,
+    },
+    TraySecondary {
+        key: String,
+        x: i32,
+        y: i32,
+    },
+    TrayMenu {
+        key: String,
+    },
+    TrayMenuItem {
+        key: String,
+        id: i32,
+    },
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -122,6 +141,7 @@ pub struct PanelState {
     pub unread: usize,
     pub dnd: bool,
     pub night_light: bool,
+    pub game_mode: bool,
 }
 
 type Rect = (i32, i32, i32, i32);
@@ -185,6 +205,10 @@ fn panel_buttons(
     if x + 40 <= right {
         buttons.push(((x + 6, 7, 30, 34), Control::Layout));
         x += 46;
+    }
+    if x + 34 <= right {
+        buttons.push(((x, 7, 30, 34), Control::GameMode));
+        x += 40;
     }
     let available = right - x - 6;
     let count = state.tasks.len() as i32;
@@ -443,11 +467,27 @@ impl Input {
     }
 }
 
+/// Actions that need a confirmation popup first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Confirm {
+    Power(PowerAction),
+    GameMode,
+}
+
+impl Confirm {
+    fn control(self) -> Control {
+        match self {
+            Self::Power(action) => Control::RunPower(action),
+            Self::GameMode => Control::StartGameMode,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum MenuKind {
     Apps,
     Power,
-    Confirm(PowerAction),
+    Confirm(Confirm),
     Quick(Kind),
     Session(usize),
     Clipboard,
@@ -480,6 +520,8 @@ enum RowStyle {
 #[derive(Clone, Debug)]
 struct Row {
     label: String,
+    /// Icon name drawn before the label (application rows).
+    icon: Option<String>,
     detail: Option<String>,
     control: Option<Control>,
     style: RowStyle,
@@ -489,10 +531,16 @@ impl Row {
     fn new(label: impl Into<String>, control: Control) -> Self {
         Self {
             label: label.into(),
+            icon: None,
             detail: None,
             control: Some(control),
             style: RowStyle::Normal,
         }
+    }
+
+    fn icon(mut self, icon: Option<String>) -> Self {
+        self.icon = icon;
+        self
     }
 
     fn style(mut self, style: RowStyle) -> Self {
@@ -519,6 +567,8 @@ struct Sources<'a> {
     tray_menu: Option<&'a (String, Vec<tray::MenuItem>)>,
     can_hibernate: bool,
     night_light: Option<bool>,
+    icons: &'a HashMap<String, Option<Rgba>>,
+    game_mode: bool,
 }
 
 /// What a popup shows, independent of its surface.
@@ -585,7 +635,14 @@ impl Menu {
             MenuKind::Apps => self
                 .results
                 .iter()
-                .map(|&index| Row::new(sources.apps[index].name.clone(), Control::Launch(index)))
+                .map(|&index| {
+                    let app = &sources.apps[index];
+                    Row::new(app.name.clone(), Control::Launch(index)).icon(Some(
+                        app.icon
+                            .clone()
+                            .unwrap_or_else(|| "application-x-executable".into()),
+                    ))
+                })
                 .collect(),
             MenuKind::Quick(kind) => sources
                 .quick
@@ -679,6 +736,10 @@ impl Menu {
                             .style(RowStyle::Toggle(on)),
                     );
                 }
+                rows.push(
+                    Row::new(tr("Game mode", "ゲームモード"), Control::GameMode)
+                        .style(RowStyle::Toggle(sources.game_mode)),
+                );
                 rows.push(Row::new(
                     tr("Display settings…", "ディスプレイ設定…"),
                     Control::DisplaySettings,
@@ -692,6 +753,7 @@ impl Menu {
                 if history.peek().is_some() {
                     rows.push(Row {
                         label: String::new(),
+                        icon: None,
                         detail: None,
                         control: None,
                         style: RowStyle::Separator,
@@ -737,6 +799,7 @@ impl Menu {
                             if item.separator {
                                 return Row {
                                     label: String::new(),
+                                    icon: None,
                                     detail: None,
                                     control: None,
                                     style: RowStyle::Separator,
@@ -765,12 +828,12 @@ impl Menu {
 
     fn controls(&self, sources: &Sources) -> Vec<(Rect, Control)> {
         let (width, height) = self.size;
-        if let MenuKind::Confirm(action) = self.kind {
+        if let MenuKind::Confirm(confirm) = self.kind {
             return vec![
                 ((14, height - 48, (width - 42) / 2, 34), Control::Cancel),
                 (
                     (width / 2 + 7, height - 48, (width - 42) / 2, 34),
-                    Control::RunPower(action),
+                    confirm.control(),
                 ),
             ];
         }
@@ -826,8 +889,8 @@ impl Menu {
         self.dirty = true;
     }
 
-    fn filter(&mut self, apps: &[apps::App]) {
-        self.results = apps::search(apps, &self.query);
+    fn filter(&mut self, apps: &[apps::App], history: &crate::launches::History) {
+        self.results = apps::search(apps, &self.query, history);
         self.selected = 0;
         self.dirty = true;
     }
@@ -853,6 +916,8 @@ pub struct Desktop {
     wallpaper_mode: WallpaperMode,
     wallpaper_revision: u64,
     apps: Vec<apps::App>,
+    history: crate::launches::History,
+    icons: HashMap<String, Option<Rgba>>,
     popup: Option<Popup>,
     quick: Quick,
     pub notifications: Notifications,
@@ -863,6 +928,7 @@ pub struct Desktop {
     clipboard_view: Vec<String>,
     pub can_hibernate: bool,
     pub night_light: Option<bool>,
+    pub game_mode: bool,
     exit_requested: bool,
 }
 
@@ -894,6 +960,8 @@ impl Desktop {
             wallpaper_mode: WallpaperMode::Fill,
             wallpaper_revision: 0,
             apps: Vec::new(),
+            history: crate::launches::History::load(),
+            icons: HashMap::new(),
             popup: None,
             quick: Quick::new(connection, qh.clone()),
             notifications: Notifications::default(),
@@ -904,6 +972,7 @@ impl Desktop {
             clipboard_view: Vec::new(),
             can_hibernate: false,
             night_light: None,
+            game_mode: false,
             exit_requested: false,
         };
         if let Err(error) = desktop.set_wallpaper(wallpaper) {
@@ -1153,6 +1222,8 @@ impl Desktop {
                 tray_menu: self.tray_menu.as_ref(),
                 can_hibernate: self.can_hibernate,
                 night_light: self.night_light,
+                icons: &self.icons,
+                game_mode: self.game_mode,
             },
         )
     }
@@ -1172,6 +1243,8 @@ impl Desktop {
             tray_menu: self.tray_menu.as_ref(),
             can_hibernate: self.can_hibernate,
             night_light: self.night_light,
+            icons: &self.icons,
+            game_mode: self.game_mode,
         }
     }
 
@@ -1226,7 +1299,7 @@ impl Desktop {
                 kind,
                 anchor,
                 query: String::new(),
-                results: (0..self.apps.len()).collect(),
+                results: apps::search(&self.apps, "", &self.history),
                 selected: 0,
                 dirty: true,
                 size: (0, 0),
@@ -1252,7 +1325,8 @@ impl Desktop {
         let menu = match &control {
             Control::Apps => Some(MenuKind::Apps),
             Control::Power => Some(MenuKind::Power),
-            Control::AskPower(action) => Some(MenuKind::Confirm(*action)),
+            Control::AskPower(action) => Some(MenuKind::Confirm(Confirm::Power(*action))),
+            Control::AskGameMode => Some(MenuKind::Confirm(Confirm::GameMode)),
             Control::Quick(kind) => Some(MenuKind::Quick(*kind)),
             Control::SessionMenu(project) => Some(MenuKind::Session(*project)),
             Control::Clock | Control::Notifications => Some(MenuKind::Notifications),
@@ -1282,9 +1356,19 @@ impl Desktop {
                         let Some(app) = self.apps.get(index) else {
                             return false;
                         };
-                        app.launch()
+                        let result = app.launch();
+                        if result.is_ok() {
+                            self.history.record(&app.key());
+                        }
+                        result
                     }
-                    _ => apps::terminal(),
+                    _ => {
+                        let result = apps::terminal();
+                        if result.is_ok() {
+                            self.history.record(&apps::terminal_key());
+                        }
+                        result
+                    }
                 };
                 self.close_menu();
                 match result {
@@ -1445,6 +1529,35 @@ impl Desktop {
         Ok(())
     }
 
+    /// Renders the icons of the application rows on the current page.
+    fn load_visible_icons(&mut self) {
+        let Some(popup) = self
+            .popup
+            .as_ref()
+            .filter(|popup| popup.kind == MenuKind::Apps)
+        else {
+            return;
+        };
+        let (first, rows) = popup.page(popup.results.len());
+        let names: Vec<String> = popup.results[first.min(popup.results.len())..]
+            .iter()
+            .take(rows)
+            .filter_map(|&index| self.apps.get(index))
+            .map(|app| {
+                app.icon
+                    .clone()
+                    .unwrap_or_else(|| "application-x-executable".into())
+            })
+            .collect();
+        for name in names {
+            self.icons.entry(name).or_insert_with_key(|name| {
+                crate::icons::find(name, None, APP_ICON_PIXELS).or_else(|| {
+                    crate::icons::find("application-x-executable", None, APP_ICON_PIXELS)
+                })
+            });
+        }
+    }
+
     fn render_popup(
         &mut self,
         outputs: &[(ObjectId, Output)],
@@ -1458,6 +1571,8 @@ impl Desktop {
             tray_menu: self.tray_menu.as_ref(),
             can_hibernate: self.can_hibernate,
             night_light: self.night_light,
+            icons: &self.icons,
+            game_mode: self.game_mode,
         };
         let Some(popup) = &mut self.popup else {
             return Ok(());
@@ -1481,10 +1596,10 @@ impl Desktop {
             (height - PANEL_HEIGHT - 16).clamp(1, requested_height),
         );
         let (x, y) = output.position;
-        let left = if popup.anchor == i32::MAX {
-            x + (width - size.0 - 10).max(0)
-        } else if matches!(popup.kind, MenuKind::Confirm(_)) {
+        let left = if matches!(popup.kind, MenuKind::Confirm(_)) {
             x + (width - size.0) / 2
+        } else if popup.anchor == i32::MAX {
+            x + (width - size.0 - 10).max(0)
         } else {
             x + popup.anchor.min((width - size.0 - 10).max(0))
         };
@@ -1495,12 +1610,29 @@ impl Desktop {
         };
         popup.layer.node.set_position(left, top);
         popup.layer.node.place_top();
-        if popup.dirty || popup.size != size {
-            popup.size = size;
-            let picture = draw_popup(&self.font, popup, &sources);
-            popup.layer.commit(&self.shm, &picture, qh)?;
-            popup.dirty = false;
+        if !popup.dirty && popup.size == size {
+            return Ok(());
         }
+        // The page, and so which icons are needed, depends on the final size.
+        popup.size = size;
+        self.load_visible_icons();
+        let sources = Sources {
+            apps: &self.apps,
+            quick: Some(&self.quick),
+            notifications: &self.notifications,
+            clipboard: &self.clipboard_view,
+            tray_menu: self.tray_menu.as_ref(),
+            can_hibernate: self.can_hibernate,
+            night_light: self.night_light,
+            icons: &self.icons,
+            game_mode: self.game_mode,
+        };
+        let Some(popup) = self.popup.as_mut() else {
+            return Ok(());
+        };
+        let picture = draw_popup(&self.font, popup, &sources);
+        popup.layer.commit(&self.shm, &picture, qh)?;
+        popup.dirty = false;
         Ok(())
     }
 
@@ -1628,14 +1760,16 @@ impl Desktop {
             tray_menu: self.tray_menu.as_ref(),
             can_hibernate: self.can_hibernate,
             night_light: self.night_light,
+            icons: &self.icons,
+            game_mode: self.game_mode,
         };
         let popup = self.popup.as_mut().filter(|popup| &popup.seat == id)?;
-        if let MenuKind::Confirm(action) = popup.kind {
+        if let MenuKind::Confirm(confirm) = popup.kind {
             match sym {
                 keysyms::Escape => return Some(Control::Cancel),
                 keysyms::Return | keysyms::KP_Enter => {
                     return Some(if popup.selected == 1 {
-                        Control::RunPower(action)
+                        confirm.control()
                     } else {
                         Control::Cancel
                     });
@@ -1679,12 +1813,12 @@ impl Desktop {
             }
             keysyms::BackSpace if popup.kind == MenuKind::Apps => {
                 popup.query.pop();
-                popup.filter(&self.apps);
+                popup.filter(&self.apps, &self.history);
             }
             _ if popup.kind == MenuKind::Apps => {
                 if let Some(character) = character.filter(|_| popup.query.chars().count() < 90) {
                     popup.query.push(character);
-                    popup.filter(&self.apps);
+                    popup.filter(&self.apps, &self.history);
                 }
             }
             _ => return None,
@@ -1879,6 +2013,21 @@ fn draw_panel(
                     }
                 }
             }
+            Control::GameMode => {
+                if state.game_mode {
+                    image.rounded((x, y, w, h), 7, ACCENT);
+                }
+                let color = if state.game_mode { PANEL } else { MUTED };
+                let background = if state.game_mode { ACCENT } else { PANEL };
+                // A small gamepad: body, two grips, a cross and two buttons.
+                image.rounded((x + 6, y + 12, 18, 11), 5, color);
+                image.rounded((x + 5, y + 16, 6, 9), 3, color);
+                image.rounded((x + 19, y + 16, 6, 9), 3, color);
+                image.rect((x + 9, y + 16, 5, 1), background);
+                image.rect((x + 11, y + 14, 1, 5), background);
+                image.rect((x + 18, y + 15, 2, 2), background);
+                image.rect((x + 20, y + 18, 2, 2), background);
+            }
             Control::Task(_) => {
                 // Task buttons are laid out in the same order as `state.tasks`.
                 let Some(task) = tasks.next() else {
@@ -2051,7 +2200,20 @@ fn volume_at(width: i32, x: i32) -> u8 {
     ((x - left).clamp(0, track) * 100 / track) as u8
 }
 
-fn confirm_text(action: PowerAction) -> (&'static str, &'static str, &'static str) {
+fn confirm_text(confirm: Confirm) -> (&'static str, &'static str, &'static str) {
+    let action = match confirm {
+        Confirm::GameMode => {
+            return (
+                tr("Start game mode?", "ゲームモードを始めますか？"),
+                tr(
+                    "Projects are saved and their apps closed, except games.",
+                    "ゲーム以外のプロジェクトを保存して閉じます。",
+                ),
+                tr("Start", "開始"),
+            )
+        }
+        Confirm::Power(action) => action,
+    };
     match action {
         PowerAction::Logout => (
             tr("Log out?", "ログアウトしますか？"),
@@ -2085,8 +2247,8 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
     let (width, height) = popup.size;
     let mut image = paint::Canvas::new(width, height, 2, MENU);
     image.rect((0, 0, width, 2), ACCENT);
-    if let MenuKind::Confirm(action) = popup.kind {
-        let (title, detail, confirm) = confirm_text(action);
+    if let MenuKind::Confirm(kind) = popup.kind {
+        let (title, detail, confirm) = confirm_text(kind);
         image.text(font, title, (16, 34, width - 16), 19.0, INK);
         image.text(font, detail, (16, 66, width - 16), 14.0, MUTED);
         for (rect, control) in popup.controls(sources) {
@@ -2291,7 +2453,15 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             );
             text_end = x + w - detail_width - 16;
         }
-        image.text(font, &row.label, (x + 9, y + 21, text_end), 14.0, color);
+        let mut text_x = x + 9;
+        if let Some(name) = &row.icon {
+            match sources.icons.get(name).and_then(Option::as_ref) {
+                Some(icon) => image.blit(icon, (x + 7, y + 5)),
+                None => image.rounded((x + 7, y + 5, 22, 22), 5, EDGE),
+            }
+            text_x = x + 37;
+        }
+        image.text(font, &row.label, (text_x, y + 21, text_end), 14.0, color);
     }
     for ((x, y, w, h), control) in popup.controls(sources) {
         let text = match control {
@@ -2501,6 +2671,8 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                         tray_menu: wm.desktop.tray_menu.as_ref(),
                         can_hibernate: wm.desktop.can_hibernate,
                         night_light: wm.desktop.night_light,
+                        icons: &wm.desktop.icons,
+                        game_mode: wm.desktop.game_mode,
                     };
                     if let Some(popup) = wm.desktop.popup.as_mut() {
                         popup.advance(if value > 0.0 { 1 } else { -1 }, &sources);
@@ -2681,6 +2853,7 @@ mod tests {
             unread: 0,
             dnd: false,
             night_light: false,
+            game_mode: false,
         }
     }
 
@@ -2714,9 +2887,11 @@ mod previews {
         let mut writer = encoder.write_header().unwrap();
         let rgba: Vec<u8> = canvas
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| {
-                let value = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
+                let value = u32::from_ne_bytes(*p);
                 [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
             })
             .collect();
@@ -2758,6 +2933,7 @@ mod previews {
             unread: 2,
             dnd: false,
             night_light: true,
+            game_mode: false,
         };
         let status = Status {
             wifi: Some(true),
@@ -2876,7 +3052,16 @@ mod previews {
             (MenuKind::Notifications, "notifications.png", 420),
             (MenuKind::Clipboard, "clipboard.png", 420),
             (MenuKind::TrayMenu("a".into()), "tray-menu.png", 420),
-            (MenuKind::Confirm(PowerAction::PowerOff), "confirm.png", 360),
+            (
+                MenuKind::Confirm(Confirm::Power(PowerAction::PowerOff)),
+                "confirm.png",
+                360,
+            ),
+            (
+                MenuKind::Confirm(Confirm::GameMode),
+                "confirm-game.png",
+                360,
+            ),
         ];
         for (kind, name, width) in kinds {
             let sources = Sources {
@@ -2887,6 +3072,8 @@ mod previews {
                 tray_menu: Some(&menu),
                 can_hibernate: false,
                 night_light: Some(true),
+                icons: &HashMap::new(),
+                game_mode: false,
             };
             let mut popup = Menu {
                 kind: kind.clone(),
