@@ -79,7 +79,9 @@ if [ "${KAWARAWM_IME:-}" = fcitx5 ]; then
         mkdir -p "$KAWARAWM_IME_CONFIG/fcitx5"
         profile="$KAWARAWM_IME_CONFIG/fcitx5/profile"
         if [ ! -e "$profile" ]; then
-            layouts=${XKB_DEFAULT_LAYOUT:-us}
+            system_layout=$(sed -n 's/.*"XkbLayout"[[:space:]]*"\([^"]*\)".*/\1/p' \
+                /etc/X11/xorg.conf.d/00-keyboard.conf 2>/dev/null | head -n 1)
+            layouts=${XKB_DEFAULT_LAYOUT:-${system_layout:-us}}
             layout=${layouts%%,*}
             cat > "$profile" <<EOF
 [Groups/0]

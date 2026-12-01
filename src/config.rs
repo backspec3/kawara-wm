@@ -105,7 +105,8 @@ pub struct Keyboard {
     pub options: Option<String>,
     pub repeat_rate: i32,
     pub repeat_delay: i32,
-    pub numlock: bool,
+    /// None follows GNOME's remembered Num Lock state.
+    pub numlock: Option<bool>,
 }
 
 impl Default for Keyboard {
@@ -117,12 +118,107 @@ impl Default for Keyboard {
             options: None,
             repeat_rate: 25,
             repeat_delay: 600,
-            numlock: false,
+            numlock: None,
         }
     }
 }
 
+/// Reads `Option "XkbLayout" "jp"` style lines from an X11 keyboard configuration, as
+/// written by `localectl set-x11-keymap`.
+pub fn parse_x11_keyboard(text: &str) -> [Option<String>; 4] {
+    let mut found: [Option<String>; 4] = Default::default();
+    for line in text.lines() {
+        let mut parts = line.split('"').skip(1).step_by(2);
+        let (Some(key), Some(value)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let slot = match key {
+            "XkbLayout" => 0,
+            "XkbModel" => 1,
+            "XkbVariant" => 2,
+            "XkbOptions" => 3,
+            _ => continue,
+        };
+        if !value.is_empty() {
+            found[slot] = Some(value.to_owned());
+        }
+    }
+    found
+}
+
+/// Reads `XKBLAYOUT=jp` style lines from `/etc/vconsole.conf`.
+pub fn parse_vconsole(text: &str) -> [Option<String>; 4] {
+    let mut found: [Option<String>; 4] = Default::default();
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else {
+            continue;
+        };
+        let slot = match key {
+            "XKBLAYOUT" => 0,
+            "XKBMODEL" => 1,
+            "XKBVARIANT" => 2,
+            "XKBOPTIONS" => 3,
+            _ => continue,
+        };
+        let value = value.trim().trim_matches('"');
+        if !value.is_empty() {
+            found[slot] = Some(value.to_owned());
+        }
+    }
+    found
+}
+
 impl Keyboard {
+    /// The keyboard to use: the configuration when it names a layout, otherwise the system
+    /// settings (`XKB_DEFAULT_*`, then `localectl`'s X11 keymap, then `/etc/vconsole.conf`).
+    pub fn with_system_defaults(&self) -> Self {
+        if self.layout.is_some()
+            || self.model.is_some()
+            || self.variant.is_some()
+            || self.options.is_some()
+        {
+            return self.clone();
+        }
+        let from_env = [
+            "XKB_DEFAULT_LAYOUT",
+            "XKB_DEFAULT_MODEL",
+            "XKB_DEFAULT_VARIANT",
+            "XKB_DEFAULT_OPTIONS",
+        ]
+        .map(|key| env::var(key).ok().filter(|value| !value.is_empty()));
+        let system = if from_env[0].is_some() {
+            from_env
+        } else if let Ok(text) = fs::read_to_string("/etc/X11/xorg.conf.d/00-keyboard.conf") {
+            parse_x11_keyboard(&text)
+        } else {
+            fs::read_to_string("/etc/vconsole.conf")
+                .map(|text| parse_vconsole(&text))
+                .unwrap_or_default()
+        };
+        let [layout, model, variant, options] = system;
+        Self {
+            layout,
+            model,
+            variant,
+            options,
+            ..self.clone()
+        }
+    }
+
+    /// Whether to turn Num Lock on: the configuration, otherwise GNOME's remembered state.
+    pub fn numlock_on(&self) -> bool {
+        self.numlock.unwrap_or_else(|| {
+            std::process::Command::new("gsettings")
+                .args([
+                    "get",
+                    "org.gnome.desktop.peripherals.keyboard",
+                    "numlock-state",
+                ])
+                .output()
+                .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim() == "true")
+        })
+    }
+
     pub fn layouts(&self) -> Vec<String> {
         self.layout
             .as_deref()
@@ -704,6 +800,27 @@ mod tests {
         );
         assert!(parse("[general]\nunknown = 1").is_err());
         assert!(parse("[[rule]]\napp_id = \"x\"\nproject = 10").is_err());
+    }
+
+    #[test]
+    fn reads_the_system_keyboard_layout() {
+        let x11 = "Section \"InputClass\"\n        Identifier \"system-keyboard\"\n        MatchIsKeyboard \"on\"\n        Option \"XkbLayout\" \"jp,us\"\n        Option \"XkbOptions\" \"ctrl:nocaps\"\nEndSection\n";
+        assert_eq!(
+            parse_x11_keyboard(x11),
+            [Some("jp,us".into()), None, None, Some("ctrl:nocaps".into())]
+        );
+        assert_eq!(
+            parse_vconsole("KEYMAP=jp\nXKBLAYOUT=\"jp\"\n"),
+            [Some("jp".into()), None, None, None]
+        );
+        let configured = Keyboard {
+            layout: Some("us".into()),
+            ..Keyboard::default()
+        };
+        assert_eq!(
+            configured.with_system_defaults().layout.as_deref(),
+            Some("us")
+        );
     }
 
     #[test]

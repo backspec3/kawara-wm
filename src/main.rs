@@ -1867,7 +1867,7 @@ impl Wm {
         self.idle.reset();
         self.applied_outputs.clear();
         let input_result = self.input.configure(
-            &self.config.keyboard,
+            &self.config.keyboard.with_system_defaults(),
             &self.config.touchpad,
             &self.config.mouse,
             &self.qh,

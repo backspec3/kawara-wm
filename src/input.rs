@@ -56,6 +56,7 @@ pub struct Input {
     keyboards: HashMap<ObjectId, XkbKeyboard>,
     keymap: Option<(RiverXkbKeymapV1, bool)>,
     keyboard: Keyboard,
+    numlock: bool,
     touchpad: Pointer,
     mouse: Pointer,
     pub layout_name: Option<String>,
@@ -129,6 +130,7 @@ impl Input {
             keyboards: HashMap::new(),
             keymap: None,
             keyboard: Keyboard::default(),
+            numlock: false,
             touchpad: Pointer::default(),
             mouse: Pointer::default(),
             layout_name: None,
@@ -154,6 +156,13 @@ impl Input {
             &self.keyboard.options,
         );
         self.keyboard = keyboard.clone();
+        let numlock = keyboard.numlock_on();
+        if numlock != self.numlock {
+            self.numlock = numlock;
+            for known in self.keyboards.values_mut() {
+                known.keymap_set = false;
+            }
+        }
         self.touchpad = touchpad.clone();
         self.mouse = mouse.clone();
         for device in self.devices.values_mut() {
@@ -220,7 +229,7 @@ impl Input {
             {
                 keyboard.handle.set_keymap(keymap);
                 keyboard.keymap_set = true;
-                if self.keyboard.numlock {
+                if self.numlock {
                     keyboard.handle.numlock_enable();
                 }
             }

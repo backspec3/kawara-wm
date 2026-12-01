@@ -31,7 +31,7 @@
 # options = "ctrl:nocaps"
 # repeat_rate = 25
 # repeat_delay = 600
-# numlock = false
+# numlock = true            # 書かなければ GNOME の NumLock の状態に合わせる
 
 [touchpad]
 # tap = true
