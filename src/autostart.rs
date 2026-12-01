@@ -98,8 +98,28 @@ fn shell(command: &str) {
     }
 }
 
+/// Starts the Secret Service that browsers, editors and `gh` keep passwords in. GNOME starts
+/// it from its own session target, so it is not running under KawaraWM otherwise.
+fn start_secret_service() {
+    std::thread::spawn(|| {
+        let started = Command::new("systemctl")
+            .args(["--user", "start", "dbus-org.freedesktop.secrets.service"])
+            .status()
+            .is_ok_and(|status| status.success());
+        if started {
+            log!("started the Secret Service through systemd");
+        } else if apps::executable("gnome-keyring-daemon".as_ref()) {
+            log!("starting gnome-keyring-daemon for the Secret Service");
+            shell("gnome-keyring-daemon --start --components=secrets");
+        } else {
+            log!("no Secret Service is available; saved passwords will not be found");
+        }
+    });
+}
+
 /// Runs once per session (not again after a window manager restart).
 pub fn run(config: &Config) {
+    start_secret_service();
     if let Some(agent) = power::polkit_agent(config.commands.polkit_agent.as_deref()) {
         log!("starting polkit agent {agent}");
         shell(&agent);

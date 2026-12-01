@@ -75,7 +75,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | 管理者パスワードの確認 | `polkit-gnome` などの polkit エージェント（自動で起動） |
 | Wi-Fi・Bluetooth・音量 | `nmcli`・`bluetoothctl`・`wpctl` |
 
-通知、トレイ、クリップボード履歴、夜間モード、無操作時のロックと画面オフ、キーボードとタッチパッドの設定は KawaraWM が自分で行います。
+通知、トレイ、クリップボード履歴、夜間モード、無操作時のロックと画面オフ、キーボードとタッチパッドの設定は KawaraWM が自分で行います。ログイン時には、パスワードを保管するサービス（oo7 または gnome-keyring）と polkit エージェントも起動します。
 
 ## 操作
 
