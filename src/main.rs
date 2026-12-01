@@ -1577,7 +1577,14 @@ impl Wm {
             Control::DisplaySettings => {
                 self.desktop.close_menu();
                 let command = self.config.commands.display_settings.clone();
-                if let Err(error) = apps::spawn_shell(&command) {
+                let program = command.split_whitespace().next().unwrap_or_default();
+                if !apps::executable(program.as_ref()) {
+                    self.desktop.error(io::Error::other(if locale::japanese() {
+                        format!("{program} が見つかりません。インストールするか、設定の [commands] display_settings を変更してください")
+                    } else {
+                        format!("{program} was not found; install it or change display_settings in [commands]")
+                    }));
+                } else if let Err(error) = apps::spawn_shell(&command) {
                     self.desktop.error(error);
                 }
             }
