@@ -14,7 +14,7 @@ pub struct Fonts {
 
 pub fn load_font() -> Result<Fonts, String> {
     let japanese = match_font("Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja:charset=3042").ok();
-    let custom = env::var_os("NEXTWM_FONT").map(|path| (PathBuf::from(path), 0));
+    let custom = env::var_os("KAWARAWM_FONT").map(|path| (PathBuf::from(path), 0));
     let primary = match custom {
         Some(font) => font,
         None => match_font(if crate::locale::japanese() {

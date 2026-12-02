@@ -49,7 +49,7 @@ sudo dnf install glibc-langpack-ja google-noto-sans-jp-fonts fcitx5 fcitx5-mozc 
 ```
 
 ```sh
-LC_ALL=ja_JP.UTF-8 NEXTWM_IME=fcitx5 ./scripts/start-desktop --nested
+LC_ALL=ja_JP.UTF-8 KAWARAWM_IME=fcitx5 ./scripts/start-desktop --nested
 ```
 
 Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_CONFIG_HOME` が未設定の場合は `~/.config` を使います。**Ctrl＋Space** で Mozc を有効にすると、対応するアプリや Ptyxis の端末で日本語を入力できます。KawaraWM のアプリ検索欄はキーボードから直接文字を受け取ります。
@@ -97,10 +97,10 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 
 ## 設定
 
-`NEXTWM_TERMINAL` で端末の実行ファイル、`NEXTWM_FONT` でパネルとランチャーのフォントファイルを指定できます。アプリ一覧は XDG の `applications` ディレクトリにある `.desktop` ファイルから作成し、表示条件に該当するアプリを `gio launch` で開きます。
+`KAWARAWM_TERMINAL` で端末の実行ファイル、`KAWARAWM_FONT` でパネルとランチャーのフォントファイルを指定できます。アプリ一覧は XDG の `applications` ディレクトリにある `.desktop` ファイルから作成し、表示条件に該当するアプリを `gio launch` で開きます。
 
 ```sh
-NEXTWM_TERMINAL=foot ./scripts/start-desktop --nested
+KAWARAWM_TERMINAL=foot ./scripts/start-desktop --nested
 ```
 
 ## プロトコル

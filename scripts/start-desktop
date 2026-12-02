@@ -33,7 +33,7 @@ for program in river dbus-run-session dbus-update-activation-environment; do
         exit 1
     fi
 done
-wm=${NEXTWM_EXECUTABLE:-}
+wm=${KAWARAWM_EXECUTABLE:-}
 if [ -z "$wm" ]; then
     cargo build --locked --release --manifest-path "$project_dir/Cargo.toml" --target-dir "$project_dir/target"
     wm="$project_dir/target/release/kawara-wm"
@@ -46,22 +46,22 @@ fi
 export XDG_CURRENT_DESKTOP=KawaraWM
 export XDG_SESSION_DESKTOP=kawara-wm
 export XDG_SESSION_TYPE=wayland
-export NEXTWM_EXECUTABLE="$wm"
+export KAWARAWM_EXECUTABLE="$wm"
 
-if [ "${NEXTWM_IME:-}" = fcitx5 ]; then
+if [ "${KAWARAWM_IME:-}" = fcitx5 ]; then
     if ! command -v fcitx5 >/dev/null 2>&1; then
         printf '%s\n' 'Required command is missing: fcitx5' >&2
         exit 1
     fi
     export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx QT_IM_MODULES=fcitx XMODIFIERS=@im=fcitx
-    export NEXTWM_IME_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/kawarawm/ime"
-    if [ -z "${NEXTWM_TERMINAL:-}" ] && command -v ptyxis >/dev/null 2>&1; then
-        export NEXTWM_TERMINAL=ptyxis
+    export KAWARAWM_IME_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/kawarawm/ime"
+    if [ -z "${KAWARAWM_TERMINAL:-}" ] && command -v ptyxis >/dev/null 2>&1; then
+        export KAWARAWM_TERMINAL=ptyxis
     fi
     (
         umask 077
-        mkdir -p "$NEXTWM_IME_CONFIG/fcitx5"
-        profile="$NEXTWM_IME_CONFIG/fcitx5/profile"
+        mkdir -p "$KAWARAWM_IME_CONFIG/fcitx5"
+        profile="$KAWARAWM_IME_CONFIG/fcitx5/profile"
         if [ ! -e "$profile" ]; then
             layouts=${XKB_DEFAULT_LAYOUT:-us}
             layout=${layouts%%,*}
@@ -85,20 +85,20 @@ EOF
 fi
 
 set --
-if [ "${NEXTWM_NO_XWAYLAND:-0}" -eq 1 ] || ! command -v Xwayland >/dev/null 2>&1; then
+if [ "${KAWARAWM_NO_XWAYLAND:-0}" -eq 1 ] || ! command -v Xwayland >/dev/null 2>&1; then
     set -- -no-xwayland
-    export NEXTWM_NO_XWAYLAND=1
+    export KAWARAWM_NO_XWAYLAND=1
 fi
 
 # D-Bus-activated apps need the display River assigned to this session.
 exec dbus-run-session -- river "$@" -c '
-    if [ "${NEXTWM_NO_XWAYLAND:-0}" -eq 1 ]; then
+    if [ "${KAWARAWM_NO_XWAYLAND:-0}" -eq 1 ]; then
         export DISPLAY=
     fi
-    if [ "${NEXTWM_IME:-}" = fcitx5 ]; then
+    if [ "${KAWARAWM_IME:-}" = fcitx5 ]; then
         set -- GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS
-        XDG_CONFIG_HOME="$NEXTWM_IME_CONFIG" fcitx5 --disable=ibus &
+        XDG_CONFIG_HOME="$KAWARAWM_IME_CONFIG" fcitx5 --disable=ibus &
     fi
     dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP LANG LC_ALL LC_MESSAGES LANGUAGE "$@" &&
-        exec "$NEXTWM_EXECUTABLE"
+        exec "$KAWARAWM_EXECUTABLE"
 '

@@ -157,7 +157,7 @@ impl Layer {
         image: &paint::Canvas,
         qh: &QueueHandle<Wm>,
     ) -> io::Result<()> {
-        let fd = rustix::fs::memfd_create("nextwm-surface", rustix::fs::MemfdFlags::CLOEXEC)?;
+        let fd = rustix::fs::memfd_create("kawarawm-surface", rustix::fs::MemfdFlags::CLOEXEC)?;
         let mut file = File::from(fd);
         file.write_all(&image.pixels)?;
         let pool = shm.create_pool(file.as_fd(), image.pixels.len() as i32, qh, ());

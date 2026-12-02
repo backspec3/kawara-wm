@@ -209,7 +209,7 @@ pub fn wifi_password(arguments: &[&str]) -> io::Result<()> {
 }
 
 pub fn terminal() -> io::Result<()> {
-    let terminal = env::var_os("NEXTWM_TERMINAL").filter(|value| !value.is_empty());
+    let terminal = env::var_os("KAWARAWM_TERMINAL").filter(|value| !value.is_empty());
     let mut candidates = terminal.into_iter().chain(
         [
             "foot",
@@ -224,7 +224,7 @@ pub fn terminal() -> io::Result<()> {
     let Some(terminal) = candidates.find(|candidate| executable(candidate)) else {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "Install foot or set NEXTWM_TERMINAL",
+            "Install foot or set KAWARAWM_TERMINAL",
         ));
     };
     reap(Command::new(terminal).spawn()?);
