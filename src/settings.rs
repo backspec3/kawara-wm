@@ -20,6 +20,32 @@ use toml_edit::{value, DocumentMut, Item, Table};
 
 pub const APP_ID: &str = "io.github.backspec3.KawaraWM.Settings";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Current,
+    Wallpaper,
+    Shortcuts,
+}
+
+impl Page {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Current => "",
+            Self::Wallpaper => "wallpaper",
+            Self::Shortcuts => "shortcuts",
+        }
+    }
+
+    pub fn show_existing(self, config: &Config) -> Value {
+        let mut message = json!({"show": self.name()});
+        if self == Self::Shortcuts {
+            message["bindings"] =
+                json!(effective_bindings(config).into_values().collect::<Vec<_>>());
+        }
+        message
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {

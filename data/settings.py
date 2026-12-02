@@ -85,7 +85,11 @@ class Settings:
         GLib.timeout_add_seconds(2, self.refresh_sound)
 
     def show(self, page):
-        if page in self.pages:
+        if page == "shortcuts":
+            self.notebook.set_current_page(self.pages["keyboard"])
+            self.search.set_text("")
+            self.search.grab_focus()
+        elif page in self.pages:
             self.notebook.set_current_page(self.pages[page])
         self.window.present()
 
@@ -137,6 +141,14 @@ class Settings:
 
     def response(self, response):
         if "show" in response:
+            if "bindings" in response and response["bindings"] != self.initial["bindings"]:
+                previous = dict(self.initial["bindings"])
+                self.binding_edits = {
+                    key: self.binding_edits[key] for key, action in response["bindings"]
+                    if key in self.binding_edits and previous.get(key) == action
+                }
+                self.initial["bindings"] = response["bindings"]
+                self.refresh_bindings()
             self.show(response["show"])
             return False
         page = response["page"]

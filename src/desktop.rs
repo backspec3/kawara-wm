@@ -9,6 +9,7 @@ use crate::{
     power::Battery,
     protocol::window_management,
     quick::{Kind, Operation, Quick, Status},
+    settings,
     tiling::LayoutKind,
     tray, Action, Output, Point, PowerAction, SessionAction, Wm, PROJECT_COUNT,
 };
@@ -100,7 +101,7 @@ pub enum Control {
     ToggleDnd,
     ToggleNightLight,
     DisplaySettings,
-    Settings(bool),
+    Settings(settings::Page),
     BackgroundMenu(Point),
     EditConfig,
     Clipboard,
@@ -187,7 +188,7 @@ fn panel_buttons(
         take(30, Control::Power, &mut buttons);
     }
     if width >= 220 {
-        take(30, Control::Settings(false), &mut buttons);
+        take(30, Control::Settings(settings::Page::Current), &mut buttons);
     }
     if width >= 520 {
         take(126, Control::Clock, &mut buttons);
@@ -817,9 +818,12 @@ impl Menu {
             MenuKind::Background(_) => vec![
                 Row::new(
                     tr("Change wallpaper…", "壁紙を変更…"),
-                    Control::Settings(true),
+                    Control::Settings(settings::Page::Wallpaper),
                 ),
-                Row::new(tr("Settings…", "設定…"), Control::Settings(false)),
+                Row::new(
+                    tr("Settings…", "設定…"),
+                    Control::Settings(settings::Page::Current),
+                ),
             ],
             MenuKind::Clipboard => {
                 let mut rows: Vec<Row> = sources

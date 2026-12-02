@@ -1828,12 +1828,10 @@ impl Wm {
                     Err(error) => self.desktop.error(error),
                 }
             }
-            Control::Settings(wallpaper) => {
+            Control::Settings(page) => {
                 self.desktop.close_menu();
                 if let Some(sender) = &self.settings_window {
-                    let _ = sender.send(
-                        serde_json::json!({"show": if wallpaper { "wallpaper" } else { "" }}),
-                    );
+                    let _ = sender.send(page.show_existing(&self.config));
                     if let Some(id) = self
                         .windows
                         .iter()
@@ -1847,7 +1845,7 @@ impl Wm {
                 } else {
                     let initial = settings::snapshot(
                         &self.config,
-                        "wallpaper",
+                        page.name(),
                         self.input.keyboard_settings_available(),
                     );
                     match settings::start(initial, self.events.clone()) {

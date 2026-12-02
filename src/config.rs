@@ -1,8 +1,8 @@
 //! `$XDG_CONFIG_HOME/kawarawm/config.toml`
 
 use crate::{
-    desktop::Control, tiling::LayoutKind, Action, Dir, MediaKey, PowerAction, ScreenshotKind,
-    SessionAction, PROJECT_COUNT,
+    desktop::Control, settings, tiling::LayoutKind, Action, Dir, MediaKey, PowerAction,
+    ScreenshotKind, SessionAction, PROJECT_COUNT,
 };
 use serde::Deserialize;
 use std::{
@@ -650,7 +650,8 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
         ("spawn", command) if !command.is_empty() => Action::Spawn(command.into()),
         ("terminal", "") => Action::Desktop(Control::Terminal, None),
         ("launcher", "") => Action::Desktop(Control::Apps, None),
-        ("settings", "") => Action::Desktop(Control::Settings(false), None),
+        ("settings", "") => Action::Desktop(Control::Settings(settings::Page::Current), None),
+        ("shortcuts", "") => Action::Desktop(Control::Settings(settings::Page::Shortcuts), None),
         ("power-menu", "") => Action::Desktop(Control::Power, None),
         ("clipboard", "") => Action::Desktop(Control::Clipboard, None),
         ("notifications", "") => Action::Desktop(Control::Notifications, None),
@@ -711,6 +712,7 @@ pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("Super+Return", "terminal"),
     ("Super+Space", "launcher"),
     ("Super+comma", "settings"),
+    ("Super+F1", "shortcuts"),
     ("Super+Q", "close"),
     ("Super+F", "maximize"),
     ("Super+F11", "fullscreen"),
