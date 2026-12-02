@@ -63,6 +63,7 @@ fi
 
 # Data files: the repository's data/ directory, or the installed share/kawarawm.
 data_dir=${KAWARAWM_DATA_DIR:-$project_dir/data}
+export KAWARAWM_DATA_DIR="$data_dir"
 
 export XDG_CURRENT_DESKTOP=KawaraWM:wlroots
 export XDG_SESSION_DESKTOP=kawara-wm

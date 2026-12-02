@@ -12,9 +12,17 @@ pub struct Fonts {
     fallback: Option<Font>,
 }
 
+#[cfg(test)]
 pub fn load_font() -> Result<Fonts, String> {
+    load_configured_font(None)
+}
+
+pub fn load_configured_font(configured: Option<(&Path, u32)>) -> Result<Fonts, String> {
     let japanese = match_font("Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja:charset=3042").ok();
-    let custom = env::var_os("KAWARAWM_FONT").map(|path| (PathBuf::from(path), 0));
+    let custom = env::var_os("KAWARAWM_FONT")
+        .filter(|path| !path.is_empty())
+        .map(|path| (PathBuf::from(path), 0))
+        .or_else(|| configured.map(|(path, index)| (path.to_path_buf(), index)));
     let primary = match custom {
         Some(font) => font,
         None => match_font(if crate::locale::japanese() {
@@ -33,7 +41,7 @@ pub fn load_font() -> Result<Fonts, String> {
     })
 }
 
-fn match_font(pattern: &str) -> Result<(PathBuf, u32), String> {
+pub fn match_font(pattern: &str) -> Result<(PathBuf, u32), String> {
     let result = Command::new("fc-match")
         .args(["-f", "%{file}\n%{index}\n", pattern])
         .output()

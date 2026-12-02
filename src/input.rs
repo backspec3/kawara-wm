@@ -120,6 +120,10 @@ pub fn compile_keymap(keyboard: &Keyboard) -> Option<String> {
 }
 
 impl Input {
+    pub fn keyboard_settings_available(&self) -> bool {
+        self.xkb.is_some()
+    }
+
     pub fn new(globals: &GlobalList, qh: &QueueHandle<Wm>) -> Self {
         Self {
             _manager: globals.bind(qh, 1..=2, ()).ok(),

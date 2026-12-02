@@ -37,6 +37,7 @@ pub enum Event {
         muted: bool,
     },
     Error(String),
+    Settings(crate::settings::Message),
 }
 
 #[derive(Clone)]

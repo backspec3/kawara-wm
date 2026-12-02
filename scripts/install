@@ -35,6 +35,7 @@ fi
 install -Dm755 "$project_dir/target/release/kawara-wm" "$bin/kawara-wm"
 install -Dm755 "$project_dir/scripts/start-desktop" "$libexec/start-desktop"
 install -Dm644 "$project_dir/data/config.toml" "$share/config.toml"
+install -Dm644 "$project_dir/data/settings.py" "$share/settings.py"
 install -Dm644 "$project_dir/data/xdg/xdg-desktop-portal/kawarawm-portals.conf" \
     "$share/xdg/xdg-desktop-portal/kawarawm-portals.conf"
 cat > "$bin/kawarawm-session" <<SESSION

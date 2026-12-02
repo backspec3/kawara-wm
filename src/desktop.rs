@@ -55,7 +55,7 @@ const DANGER: u32 = 0x79414b;
 const DANGER_SELECTED: u32 = 0x995562;
 const WARNING: u32 = 0xffb5a7;
 const ROW: i32 = 34;
-const QUICK_MIN_WIDTH: i32 = 300;
+const QUICK_MIN_WIDTH: i32 = 334;
 const TOUCHPAD_PROJECT_STEP: f64 = 24.0;
 const TOAST_WIDTH: i32 = 340;
 /// Launcher icons: 22 logical pixels at the panel's scale of two.
@@ -100,6 +100,8 @@ pub enum Control {
     ToggleDnd,
     ToggleNightLight,
     DisplaySettings,
+    Settings(bool),
+    BackgroundMenu(Point),
     EditConfig,
     Clipboard,
     ClipboardPick(usize),
@@ -183,6 +185,9 @@ fn panel_buttons(
     };
     if can_exit && width >= 180 {
         take(30, Control::Power, &mut buttons);
+    }
+    if width >= 220 {
+        take(30, Control::Settings(false), &mut buttons);
     }
     if width >= 520 {
         take(126, Control::Clock, &mut buttons);
@@ -527,6 +532,7 @@ enum MenuKind {
     Clipboard,
     Notifications,
     TrayMenu(String),
+    Background(Point),
 }
 
 const SESSION_ACTIONS: [(SessionAction, (&str, &str)); 3] = [
@@ -808,6 +814,13 @@ impl Menu {
                 rows
             }
             MenuKind::Confirm(_) => Vec::new(),
+            MenuKind::Background(_) => vec![
+                Row::new(
+                    tr("Change wallpaper…", "壁紙を変更…"),
+                    Control::Settings(true),
+                ),
+                Row::new(tr("Settings…", "設定…"), Control::Settings(false)),
+            ],
             MenuKind::Clipboard => {
                 let mut rows: Vec<Row> = sources
                     .clipboard
@@ -1054,8 +1067,11 @@ impl Desktop {
         qh: &QueueHandle<Wm>,
         connection: Connection,
         wallpaper: &Wallpaper,
+        configured_font: Option<(&std::path::Path, u32)>,
     ) -> Result<Self, Box<dyn Error>> {
-        let font = paint::load_font().map_err(io::Error::other)?;
+        let font = paint::load_configured_font(configured_font)
+            .or_else(|_| paint::load_configured_font(None))
+            .map_err(io::Error::other)?;
         let mut desktop = Self {
             manager,
             registry: globals.registry().clone(),
@@ -1094,14 +1110,26 @@ impl Desktop {
     }
 
     pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) -> Result<(), String> {
+        let image = wallpaper
+            .path
+            .as_ref()
+            .map(|path| crate::image::load(path))
+            .transpose()?;
         self.wallpaper_mode = wallpaper.mode;
         self.wallpaper_revision += 1;
-        self.wallpaper_image = None;
-        let Some(path) = &wallpaper.path else {
-            return Ok(());
-        };
-        let image = crate::image::load(path)?;
-        self.wallpaper_image = Some(image);
+        self.wallpaper_image = image;
+        Ok(())
+    }
+
+    pub fn set_font(&mut self, face: Option<(&std::path::Path, u32)>) -> Result<(), String> {
+        self.font = paint::load_configured_font(face)?;
+        for screen in self.screens.values_mut() {
+            screen.drawn = None;
+        }
+        self.refresh_popup();
+        for toast in &mut self.toasts {
+            toast.drawn = None;
+        }
         Ok(())
     }
 
@@ -1526,6 +1554,7 @@ impl Desktop {
             Control::Clock | Control::Notifications => Some(MenuKind::Notifications),
             Control::Clipboard => Some(MenuKind::Clipboard),
             Control::TrayMenu { key } => Some(MenuKind::TrayMenu(key.clone())),
+            Control::BackgroundMenu(point) => Some(MenuKind::Background(*point)),
             _ => None,
         };
         if let Some(kind) = menu {
@@ -1797,6 +1826,7 @@ impl Desktop {
             _ => popup.header() + rows.clamp(1, 9) as i32 * ROW + if rows > 9 { 48 } else { 14 },
         };
         let max_width = match popup.kind {
+            MenuKind::Background(_) => 240,
             MenuKind::Session(_) | MenuKind::Task { .. } | MenuKind::Power => 280,
             MenuKind::Confirm(_) => 360,
             _ => 420,
@@ -1808,6 +1838,8 @@ impl Desktop {
         let (x, y) = output.position;
         let left = if matches!(popup.kind, MenuKind::Confirm(_)) {
             x + (width - size.0) / 2
+        } else if let MenuKind::Background((left, _)) = popup.kind {
+            x + left.clamp(0, (width - size.0).max(0))
         } else if popup.anchor == i32::MAX {
             x + (width - size.0 - 10).max(0)
         } else {
@@ -1815,6 +1847,8 @@ impl Desktop {
         };
         let top = if matches!(popup.kind, MenuKind::Confirm(_)) {
             y + (height - size.1) / 3
+        } else if let MenuKind::Background((_, top)) = popup.kind {
+            y + top.clamp(0, (height - size.1).max(0))
         } else {
             y + PANEL_HEIGHT + 8
         };
@@ -2315,6 +2349,13 @@ fn draw_panel(
                 image.rect((cx + 5, cy - 2, 4, 7), PANEL);
                 image.rect((cx + 6, cy - 2, 2, 8), MUTED);
             }
+            Control::Settings(_) => {
+                let (cx, cy) = (x + 15, y + 17);
+                image.rounded((cx - 7, cy - 7, 14, 14), 6, MUTED);
+                image.rect((cx - 2, cy - 9, 4, 18), MUTED);
+                image.rect((cx - 9, cy - 2, 18, 4), MUTED);
+                image.rounded((cx - 4, cy - 4, 8, 8), 4, PANEL);
+            }
             Control::Power => {
                 if let Some(battery) = state.battery {
                     draw_battery(&mut image, font, x, y, battery);
@@ -2602,6 +2643,15 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
         MenuKind::Power => {
             image.text(font, tr("Power", "電源"), (16, 32, title_end), 19.0, INK);
         }
+        MenuKind::Background(_) => {
+            image.text(
+                font,
+                tr("Desktop", "デスクトップ"),
+                (16, 32, title_end),
+                19.0,
+                INK,
+            );
+        }
         MenuKind::Clipboard => {
             image.text(
                 font,
@@ -2865,6 +2915,23 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 let pressed = input.pressed.take();
                 let location = input.location;
                 let surface = input.surface.clone();
+                if button == BTN_RIGHT {
+                    if let Some(output) = surface
+                        .as_ref()
+                        .and_then(|surface| wm.desktop.background_output(surface))
+                        .cloned()
+                    {
+                        if state == wl_pointer::ButtonState::Released {
+                            Desktop::queue_control(
+                                wm,
+                                id,
+                                Control::BackgroundMenu(location),
+                                Some(output),
+                            );
+                        }
+                        return;
+                    }
+                }
                 if button == BTN_LEFT {
                     if state == wl_pointer::ButtonState::Released {
                         if let Some((_, seat)) = wm.seats.get_mut(id) {

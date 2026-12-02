@@ -22,6 +22,7 @@ mod protocol;
 mod quick;
 mod screenshot;
 mod session;
+mod settings;
 mod state;
 mod tiling;
 mod transition;
@@ -428,6 +429,9 @@ struct Wm {
     border: (u32, u32, u32, i32),
     events: Events,
     event_queue: Receiver<Event>,
+    settings_window: Option<std::sync::mpsc::Sender<serde_json::Value>>,
+    settings_requests: Vec<settings::Message>,
+    settings_preview: bool,
     session_bus: Option<bus::Session>,
     system_bus: Option<bus::System>,
     idle: idle::Idle,
@@ -583,6 +587,9 @@ impl Wm {
                         let window = &self.windows[&id];
                         (window.app_id.clone(), window.title.clone())
                     };
+                    if app_id.as_deref() == Some(settings::APP_ID) {
+                        self.windows.get_mut(&id).unwrap().floating = true;
+                    }
                     if self.config.game_mode.steam_rules {
                         let window = self.windows.get_mut(&id).unwrap();
                         if config::is_steam_game(app_id.as_deref()) {
@@ -1821,6 +1828,37 @@ impl Wm {
                     Err(error) => self.desktop.error(error),
                 }
             }
+            Control::Settings(wallpaper) => {
+                self.desktop.close_menu();
+                if let Some(sender) = &self.settings_window {
+                    let _ = sender.send(
+                        serde_json::json!({"show": if wallpaper { "wallpaper" } else { "" }}),
+                    );
+                    if let Some(id) = self
+                        .windows
+                        .iter()
+                        .find(|(_, window)| window.app_id.as_deref() == Some(settings::APP_ID))
+                        .map(|(id, _)| id.clone())
+                    {
+                        self.switch_project(self.windows[&id].project);
+                        self.raise(&id);
+                        self.focus(seat, Some(id));
+                    }
+                } else {
+                    let initial = settings::snapshot(
+                        &self.config,
+                        "wallpaper",
+                        self.input.keyboard_settings_available(),
+                    );
+                    match settings::start(initial, self.events.clone()) {
+                        Ok(sender) => {
+                            self.settings_window = Some(sender);
+                            self.launch_focus = Some((seat.clone(), Instant::now()));
+                        }
+                        Err(error) => self.desktop.error(error),
+                    }
+                }
+            }
             Control::Clipboard => {
                 if !self.clipboard.available() {
                     self.desktop.notice(
@@ -2137,6 +2175,8 @@ impl Wm {
     }
 
     fn apply_config(&mut self, config: Config, error: Option<String>) {
+        let font_changed = config.appearance.font != self.config.appearance.font
+            || config.appearance.font_index != self.config.appearance.font_index;
         self.config = config;
         tiling::set_gap(self.config.general.gap);
         self.animations = self.manager.version() >= 2
@@ -2169,11 +2209,23 @@ impl Wm {
             mode: self.config.appearance.wallpaper_mode,
         };
         let wallpaper_result = self.desktop.set_wallpaper(&wallpaper);
+        let font_error = if font_changed {
+            let face = self
+                .config
+                .appearance
+                .font
+                .as_deref()
+                .map(|path| (path, self.config.appearance.font_index));
+            self.desktop.set_font(face).err()
+        } else {
+            None
+        };
         for message in error
             .into_iter()
             .chain(binding_errors)
             .chain(input_result.err())
             .chain(wallpaper_result.err())
+            .chain(font_error)
         {
             self.desktop.error(io::Error::other(message));
         }
@@ -2787,6 +2839,7 @@ impl Wm {
 
     fn manage(&mut self, qh: &QueueHandle<Self>) {
         self.timer_requested = false;
+        self.apply_settings_requests();
         self.tick();
         self.install_bindings(qh);
         self.place_new_windows();
@@ -3116,6 +3169,7 @@ impl Wm {
 
     fn handle_event(&mut self, event: Event) {
         match event {
+            Event::Settings(message) => self.settings_requests.push(message),
             Event::Notify(notification) => {
                 self.mark_urgent(&notification);
                 self.desktop.notifications.add(notification, Instant::now());
@@ -3179,6 +3233,77 @@ impl Wm {
             }
             Event::Osd { kind, value, muted } => self.osd(kind, value, muted),
         }
+    }
+
+    fn apply_settings_requests(&mut self) {
+        use settings::{Message, Request};
+        for message in std::mem::take(&mut self.settings_requests) {
+            let page;
+            let result = match message {
+                Message::Request(Request::Preview { path, mode }) => {
+                    page = "wallpaper";
+                    let result = settings::wallpaper(path, &mode)
+                        .and_then(|preview| self.desktop.set_wallpaper(&preview));
+                    self.settings_preview |= result.is_ok();
+                    result
+                }
+                Message::Closed(failed) => {
+                    self.settings_window = None;
+                    if failed {
+                        self.desktop.error(io::Error::other(locale::text(
+                            "Settings requires Python, PyGObject and GTK 4",
+                            "設定画面には Python、PyGObject、GTK 4 が必要です",
+                        )));
+                    }
+                    let _ = self.restore_wallpaper();
+                    continue;
+                }
+                Message::Request(Request::CancelPreview) => {
+                    page = "wallpaper";
+                    self.restore_wallpaper()
+                }
+                Message::Request(Request::Apply {
+                    page: name,
+                    changes,
+                }) => {
+                    let available = self.input.keyboard_settings_available();
+                    let edit = (|| -> Result<Config, String> {
+                        let path = ensure_config_file().map_err(|error| error.to_string())?;
+                        let source =
+                            fs::read_to_string(&path).map_err(|error| error.to_string())?;
+                        let (text, config) = settings::edit(&source, &name, changes, available)?;
+                        settings::write(&path, &text).map_err(|error| error.to_string())?;
+                        Ok(config)
+                    })();
+                    let reply = match edit {
+                        Ok(config) => {
+                            self.apply_config(config, None);
+                            serde_json::json!({"page": name, "saved": true, "settings": settings::snapshot(&self.config, &name, available)})
+                        }
+                        Err(error) => {
+                            serde_json::json!({"page": name, "error": error, "apply": true})
+                        }
+                    };
+                    if let Some(sender) = &self.settings_window {
+                        let _ = sender.send(reply);
+                    }
+                    continue;
+                }
+            };
+            if let Some(sender) = &self.settings_window {
+                let _ = sender.send(serde_json::json!({"page": page, "error": result.err()}));
+            }
+        }
+    }
+
+    fn restore_wallpaper(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.settings_preview) {
+            return Ok(());
+        }
+        self.desktop.set_wallpaper(&Wallpaper {
+            path: self.config.appearance.wallpaper.clone(),
+            mode: self.config.appearance.wallpaper_mode,
+        })
     }
 }
 
@@ -3775,14 +3900,6 @@ fn prepare_environment(config: &Config) {
         }
     };
     set_default("KAWARAWM_TERMINAL", config.general.terminal.clone());
-    set_default(
-        "KAWARAWM_FONT",
-        config
-            .appearance
-            .font
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned()),
-    );
     if let Some(theme) = &config.appearance.cursor_theme {
         set_default("XCURSOR_THEME", Some(theme.clone()));
         set_default(
@@ -3840,6 +3957,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         &qh,
         connection.clone(),
         &wallpaper,
+        config
+            .appearance
+            .font
+            .as_deref()
+            .map(|path| (path, config.appearance.font_index)),
     )?;
     let (session_bus, system_bus) = start_services(&events);
     if session_bus.is_none() {
@@ -3870,6 +3992,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         layer_shell: bind_optional(&globals, &qh, 1..=1),
         events,
         event_queue,
+        settings_window: None,
+        settings_requests: Vec::new(),
+        settings_preview: false,
         session_bus,
         system_bus,
         launch_focus: None,

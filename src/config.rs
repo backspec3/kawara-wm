@@ -65,6 +65,7 @@ impl Default for General {
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
     pub font: Option<PathBuf>,
+    pub font_index: u32,
     pub wallpaper: Option<PathBuf>,
     pub wallpaper_mode: WallpaperMode,
     pub border_width: i32,
@@ -77,6 +78,7 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             font: None,
+            font_index: 0,
             wallpaper: None,
             wallpaper_mode: WallpaperMode::Fill,
             border_width: 2,
@@ -648,6 +650,7 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
         ("spawn", command) if !command.is_empty() => Action::Spawn(command.into()),
         ("terminal", "") => Action::Desktop(Control::Terminal, None),
         ("launcher", "") => Action::Desktop(Control::Apps, None),
+        ("settings", "") => Action::Desktop(Control::Settings(false), None),
         ("power-menu", "") => Action::Desktop(Control::Power, None),
         ("clipboard", "") => Action::Desktop(Control::Clipboard, None),
         ("notifications", "") => Action::Desktop(Control::Notifications, None),
@@ -707,6 +710,7 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
 pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("Super+Return", "terminal"),
     ("Super+Space", "launcher"),
+    ("Super+comma", "settings"),
     ("Super+Q", "close"),
     ("Super+F", "maximize"),
     ("Super+F11", "fullscreen"),
