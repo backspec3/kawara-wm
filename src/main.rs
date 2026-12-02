@@ -206,6 +206,13 @@ struct Output {
 }
 
 impl Output {
+    fn monitor(&self) -> session::Monitor {
+        session::Monitor {
+            name: self.name.clone(),
+            position: self.position,
+        }
+    }
+
     fn contains(&self, (x, y): Point) -> bool {
         let (left, top) = self.position;
         let (width, height) = self.dimensions;
@@ -264,6 +271,17 @@ struct SwapDrag {
     /// Global pointer position when the drag started.
     start: Point,
     delta: Point,
+}
+
+struct TileResize {
+    output: ObjectId,
+    project: usize,
+    layout: (LayoutKind, f32),
+    area: Tile,
+    count: usize,
+    divider: tiling::Divider,
+    delta: Point,
+    applied: Point,
 }
 
 struct Resize {
@@ -330,7 +348,7 @@ impl Resize {
 struct PendingDrag {
     window: ObjectId,
     edges: Option<Edges>,
-    /// Super+drag on a tiled window floats it; client-initiated moves do not.
+    /// A modifier resize may fall back to floating when the tile has no shared edge.
     float_tiled: bool,
 }
 
@@ -343,6 +361,8 @@ struct Seat {
     last_focus: [Option<ObjectId>; PROJECT_COUNT],
     pending_drag: Option<PendingDrag>,
     drag: Option<Drag>,
+    tile_resize: Option<TileResize>,
+    boundary_pressed: bool,
     released_drag: bool,
     pointer_bindings: Vec<RiverPointerBindingV1>,
     key_bindings: Vec<RiverXkbBindingV1>,
@@ -386,6 +406,7 @@ enum Action {
     NextLayout,
     SetLayout(LayoutKind),
     MasterRatio(i32),
+    ResizeBoundary(ObjectId, Point),
     Power(PowerAction),
     Screenshot(ScreenshotKind),
     Media(MediaKey),
@@ -427,6 +448,8 @@ struct Wm {
     restack: bool,
     active_project: usize,
     layouts: [(LayoutKind, f32); PROJECT_COUNT],
+    tile_profiles: [Vec<session::TileProfile>; PROJECT_COUNT],
+    dividers: HashMap<(ObjectId, usize), (usize, Vec<tiling::Divider>)>,
     urgent: [bool; PROJECT_COUNT],
     restore: Option<Restore>,
     animations: bool,
@@ -831,10 +854,10 @@ impl Wm {
                 }
             })
             .collect();
-        session::save(
-            &session::state_path(project)?,
-            &Session::new(placements, focused),
-        )?;
+        let mut saved = Session::new(placements, focused);
+        saved.layout = Some(self.layouts[project]);
+        saved.tile_profiles = self.tile_profiles[project].clone();
+        session::save(&session::state_path(project)?, &saved)?;
         Ok(windows.len())
     }
 
@@ -904,6 +927,10 @@ impl Wm {
             }
         })?;
         self.switch_project(project);
+        if let Some(layout) = saved.layout {
+            self.layouts[project] = layout;
+        }
+        self.tile_profiles[project] = saved.tile_profiles.clone();
         self.launch_focus = None;
         let mut available = self.project_windows(project);
         for id in &available {
@@ -1285,16 +1312,34 @@ impl Wm {
             }
         }
         let mut layout = HashMap::new();
-        for ((output, project), mut group) in groups {
-            let (_, output) = self.outputs.iter().find(|(id, _)| id == output).unwrap();
+        self.dividers.clear();
+        for ((output_id, project), mut group) in groups {
+            let (_, output) = self.outputs.iter().find(|(id, _)| id == output_id).unwrap();
             group.sort_unstable_by_key(|(order, _)| *order);
             let (kind, ratio) = self.layouts[project];
-            layout.extend(group.iter().map(|(_, id)| id.clone()).zip(tiles(
-                output.work_area(),
-                group.len(),
-                kind,
-                ratio,
-            )));
+            let mut geometry = tiles(output.work_area(), group.len(), kind, ratio);
+            if kind != LayoutKind::Monocle && group.len() > 1 {
+                let monitor = output.monitor();
+                if let Some(profile) = self.tile_profiles[project]
+                    .iter()
+                    .find(|profile| profile.matches(&monitor, kind, group.len()))
+                {
+                    profile.sizes.apply(&mut geometry);
+                }
+                if project == self.active_project
+                    && !self.windows.values().any(|window| {
+                        window.project == project
+                            && window.output.as_ref() == Some(output_id)
+                            && (window.fullscreen || window.maximized)
+                    })
+                {
+                    self.dividers.insert(
+                        (output_id.clone(), project),
+                        (group.len(), tiling::dividers(&geometry)),
+                    );
+                }
+            }
+            layout.extend(group.iter().map(|(_, id)| id.clone()).zip(geometry));
         }
 
         for (id, window) in &mut self.windows {
@@ -1509,10 +1554,38 @@ impl Wm {
             }
             Action::SetLayout(kind) => self.set_layout(kind),
             Action::MasterRatio(delta) => {
-                let (kind, ratio) = &mut self.layouts[self.active_project];
-                *ratio = (*ratio + delta as f32 / 100.0).clamp(0.15, 0.85);
-                if *kind != LayoutKind::Master {
-                    *kind = LayoutKind::Master;
+                let mut previous = self.layouts[self.active_project].1;
+                let output = focused_visible
+                    .as_ref()
+                    .and_then(|id| self.windows[id].output.as_ref())
+                    .and_then(|id| self.outputs.iter().find(|(output, _)| output == id))
+                    .or_else(|| self.outputs.first());
+                if let Some((_, output)) = output {
+                    let monitor = output.monitor();
+                    let count = self.tiled_count(&output.handle.id(), self.active_project);
+                    if let Some(value) = self.tile_profiles[self.active_project]
+                        .iter()
+                        .find(|profile| profile.matches(&monitor, LayoutKind::Master, count))
+                        .and_then(|profile| profile.sizes.columns.get(&0))
+                    {
+                        previous = *value as f32;
+                    }
+                }
+                self.layouts[self.active_project] = (
+                    LayoutKind::Master,
+                    (previous + delta as f32 / 100.0).clamp(0.15, 0.85),
+                );
+                for profile in &mut self.tile_profiles[self.active_project] {
+                    if profile.kind == LayoutKind::Master {
+                        profile.sizes.columns.clear();
+                    }
+                }
+            }
+            Action::ResizeBoundary(output, point) => {
+                if self.seats[seat].1.boundary_pressed {
+                    if let Some(divider) = self.divider_at(&output, point) {
+                        self.begin_tile_resize(seat, output, divider);
+                    }
                 }
             }
             Action::Power(action) | Action::Desktop(Control::RunPower(action), _) => {
@@ -2176,6 +2249,7 @@ impl Wm {
         let encoded = state::encode(&state::RuntimeState {
             active_project: self.active_project,
             layouts: self.layouts.to_vec(),
+            tile_profiles: self.tile_profiles.to_vec(),
             windows,
             game_mode: self.game_mode,
         });
@@ -2187,6 +2261,171 @@ impl Wm {
         }
     }
 
+    fn divider_at(&self, output: &ObjectId, point: Point) -> Option<tiling::Divider> {
+        if self.transition.is_some() || self.locked {
+            return None;
+        }
+        self.dividers
+            .get(&(output.clone(), self.active_project))?
+            .1
+            .iter()
+            .copied()
+            .find(|divider| divider.contains(point))
+    }
+
+    fn tiled_count(&self, output: &ObjectId, project: usize) -> usize {
+        self.windows
+            .iter()
+            .filter(|(id, window)| {
+                window.project == project
+                    && window.output.as_ref() == Some(output)
+                    && !window.floating
+                    && self.family_root((*id).clone()) == **id
+            })
+            .count()
+    }
+
+    fn begin_tile_resize(
+        &mut self,
+        seat_id: &ObjectId,
+        output: ObjectId,
+        divider: tiling::Divider,
+    ) {
+        if self.transition.is_some()
+            || self.locked
+            || self.seats.values().any(|(_, state)| {
+                state
+                    .tile_resize
+                    .as_ref()
+                    .is_some_and(|resize| resize.output == output)
+            })
+        {
+            return;
+        }
+        let Some((_, geometry)) = self.outputs.iter().find(|(id, _)| *id == output) else {
+            return;
+        };
+        let Some((count, _)) = self.dividers.get(&(output.clone(), self.active_project)) else {
+            return;
+        };
+        let (seat, state) = self.seats.get_mut(seat_id).unwrap();
+        if state.drag.is_some() || state.tile_resize.is_some() {
+            return;
+        }
+        seat.op_start_pointer();
+        state.pending_drag = None;
+        state.tile_resize = Some(TileResize {
+            output,
+            project: self.active_project,
+            layout: self.layouts[self.active_project],
+            area: geometry.work_area(),
+            count: *count,
+            divider,
+            delta: (0, 0),
+            applied: (0, 0),
+        });
+    }
+
+    fn update_tile_resizes(&mut self) {
+        let active: Vec<_> = self
+            .seats
+            .iter()
+            .filter(|(_, (_, state))| state.tile_resize.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in active {
+            let (_, state) = self.seats.get_mut(&id).unwrap();
+            let mut resize = state.tile_resize.take().unwrap();
+            let released = std::mem::take(&mut state.released_drag);
+            let output = self.outputs.iter().find(|(id, _)| *id == resize.output);
+            let valid = !self.locked
+                && resize.project == self.active_project
+                && resize.layout == self.layouts[resize.project]
+                && output.is_some_and(|(_, geometry)| geometry.work_area() == resize.area)
+                && self.tiled_count(&resize.output, resize.project) == resize.count
+                && !self.windows.values().any(|window| {
+                    window.project == resize.project
+                        && window.output.as_ref() == Some(&resize.output)
+                        && (window.maximized || window.fullscreen)
+                });
+            if valid && resize.delta != resize.applied {
+                let monitor = output.unwrap().1.monitor();
+                let profiles = &mut self.tile_profiles[resize.project];
+                let kind = resize.layout.0;
+                let index = profiles
+                    .iter()
+                    .position(|profile| profile.matches(&monitor, kind, resize.count));
+                let index = index.unwrap_or_else(|| {
+                    profiles.push(session::TileProfile {
+                        monitor,
+                        kind,
+                        count: resize.count,
+                        sizes: Default::default(),
+                    });
+                    profiles.len() - 1
+                });
+                profiles[index].sizes.resize(resize.divider, resize.delta);
+                resize.applied = resize.delta;
+            }
+            let (seat, state) = self.seats.get_mut(&id).unwrap();
+            if released || !valid {
+                seat.op_end();
+                state.boundary_pressed = false;
+            } else {
+                state.tile_resize = Some(resize);
+            }
+        }
+
+        let requests: Vec<_> = self
+            .seats
+            .iter()
+            .filter_map(|(id, (_, state))| {
+                let pending = state.pending_drag.as_ref()?;
+                let edges = pending.edges?;
+                let window = self.windows.get(&pending.window)?;
+                let output_id = window.output.as_ref()?;
+                let (_, output) = self.outputs.iter().find(|(id, _)| id == output_id)?;
+                let Arrangement::Tiled(tile) = window.arrangement else {
+                    return None;
+                };
+                if window.project != self.active_project
+                    || state.drag.is_some()
+                    || state.tile_resize.is_some()
+                {
+                    return None;
+                }
+                let pointer = state
+                    .pointer
+                    .map(|(x, y)| (x - output.position.0, y - output.position.1))
+                    .unwrap_or((
+                        tile.offset.0 + tile.size.0 / 2,
+                        tile.offset.1 + tile.size.1 / 2,
+                    ));
+                let edges = if pending.float_tiled {
+                    Edges::all()
+                } else {
+                    edges
+                };
+                let divider = self
+                    .dividers
+                    .get(&(output_id.clone(), self.active_project))?
+                    .1
+                    .iter()
+                    .filter_map(|divider| {
+                        divider
+                            .distance(tile, pointer, edges)
+                            .map(|distance| (distance, divider))
+                    })
+                    .min_by_key(|(distance, _)| *distance)?
+                    .1;
+                Some((id.clone(), output_id.clone(), *divider))
+            })
+            .collect();
+        for (id, output, divider) in requests {
+            self.begin_tile_resize(&id, output, divider);
+        }
+    }
+
     fn update_drags(&mut self) {
         let mut occupied: HashSet<_> = self
             .seats
@@ -2195,6 +2434,10 @@ impl Wm {
             .collect();
         let mut drops = Vec::new();
         for (seat, state) in self.seats.values_mut() {
+            if state.tile_resize.is_some() {
+                state.pending_drag = None;
+                continue;
+            }
             let released = std::mem::take(&mut state.released_drag);
             if let Some(drag) = &mut state.drag {
                 let still_valid = self.windows.get(&drag.window).is_some_and(|window| {
@@ -2458,6 +2701,7 @@ impl Wm {
         self.apply_actions(qh);
         self.handle_window_requests();
         self.advance_restore();
+        self.update_tile_resizes();
         self.update_drags();
         self.arrange_windows();
         self.restore_focus();
@@ -3186,6 +3430,9 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
             Event::PointerLeave => state.hovered = None,
             Event::PointerPosition { x, y } => state.pointer = Some((x, y)),
             Event::OpDelta { dx, dy } => {
+                if let Some(resize) = state.tile_resize.as_mut().filter(|_| !state.released_drag) {
+                    resize.delta = (dx, dy);
+                }
                 if let Some(drag) = state.drag.as_mut().filter(|_| !state.released_drag) {
                     if let Some(swap) = &mut drag.swap {
                         swap.delta = (dx, dy);
@@ -3544,6 +3791,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             .as_ref()
             .map_or(0, |state| state.active_project.min(PROJECT_COUNT - 1)),
         layouts,
+        tile_profiles: std::array::from_fn(|project| {
+            saved_state
+                .as_ref()
+                .and_then(|state| state.tile_profiles.get(project))
+                .cloned()
+                .unwrap_or_default()
+        }),
+        dividers: HashMap::new(),
         urgent: [false; PROJECT_COUNT],
         restore: None,
         animations: false,

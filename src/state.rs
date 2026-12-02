@@ -2,7 +2,7 @@
 //! back where it was. River keeps windows alive while the window manager restarts and gives
 //! them the same identifier.
 
-use crate::tiling::LayoutKind;
+use crate::{session::TileProfile, tiling::LayoutKind};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, env, fs, io, path::PathBuf};
 
@@ -22,6 +22,8 @@ pub struct WindowState {
 pub struct RuntimeState {
     pub active_project: usize,
     pub layouts: Vec<(LayoutKind, f32)>,
+    #[serde(default)]
+    pub tile_profiles: Vec<Vec<TileProfile>>,
     pub windows: HashMap<String, WindowState>,
     #[serde(default)]
     pub game_mode: bool,

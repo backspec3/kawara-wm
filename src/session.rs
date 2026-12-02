@@ -1,4 +1,8 @@
-use crate::{apps::App, Point};
+use crate::{
+    apps::App,
+    tiling::{LayoutKind, TileSizes},
+    Point,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -11,10 +15,29 @@ use std::{
 };
 use wayland_client::backend::ObjectId;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Monitor {
     pub name: Option<String>,
     pub position: Point,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TileProfile {
+    pub monitor: Monitor,
+    pub kind: LayoutKind,
+    pub count: usize,
+    pub sizes: TileSizes,
+}
+
+impl TileProfile {
+    pub fn matches(&self, monitor: &Monitor, kind: LayoutKind, count: usize) -> bool {
+        self.kind == kind
+            && self.count == count
+            && match (&self.monitor.name, &monitor.name) {
+                (Some(saved), Some(current)) => saved == current,
+                _ => self.monitor.position == monitor.position,
+            }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,11 +69,15 @@ pub fn same_app_id(left: &str, right: &str) -> bool {
         .eq_ignore_ascii_case(right.strip_suffix(".desktop").unwrap_or(right))
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Session {
     version: u32,
     pub windows: Vec<Placement>,
     pub focused: Option<usize>,
+    #[serde(default)]
+    pub layout: Option<(LayoutKind, f32)>,
+    #[serde(default)]
+    pub tile_profiles: Vec<TileProfile>,
 }
 
 impl Session {
@@ -59,6 +86,8 @@ impl Session {
             version: 1,
             windows,
             focused,
+            layout: None,
+            tile_profiles: Vec::new(),
         }
     }
 }
@@ -176,6 +205,18 @@ mod tests {
         assert!(session.windows[0].matches(Some("Foot.desktop")));
         assert!(!session.windows[0].matches(Some("foot-server")));
         session.windows[0].monitor = None;
+        session.layout = Some((LayoutKind::Grid, 0.6));
+        let mut sizes = TileSizes::default();
+        sizes.columns.insert(0, 0.4);
+        session.tile_profiles.push(TileProfile {
+            monitor: Monitor {
+                name: Some("DP-1".into()),
+                position: (0, 0),
+            },
+            kind: LayoutKind::Grid,
+            count: 2,
+            sizes,
+        });
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), session);
         fs::remove_file(path).unwrap();

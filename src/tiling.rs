@@ -1,6 +1,9 @@
 use crate::{Dir, Point};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicI32, Ordering},
+};
 
 static GAP: AtomicI32 = AtomicI32::new(8);
 
@@ -153,6 +156,210 @@ pub(crate) fn tiles(area: Tile, count: usize, kind: LayoutKind, ratio: f32) -> V
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TileSizes {
+    #[serde(default)]
+    pub columns: BTreeMap<usize, f64>,
+    #[serde(default)]
+    rows: BTreeMap<usize, BTreeMap<usize, f64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SplitAxis {
+    Columns,
+    Rows(usize),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Divider {
+    pub axis: SplitAxis,
+    index: usize,
+    start: i32,
+    end: i32,
+    cross: (i32, i32),
+    before: i32,
+    after: i32,
+    cumulative: i64,
+    total: i64,
+}
+
+impl Divider {
+    pub fn contains(self, (x, y): Point) -> bool {
+        let (along, cross) = match self.axis {
+            SplitAxis::Columns => (x, y),
+            SplitAxis::Rows(_) => (y, x),
+        };
+        along >= self.start && along < self.end && cross >= self.cross.0 && cross < self.cross.1
+    }
+
+    pub fn distance(self, tile: Tile, pointer: Point, edges: crate::Edges) -> Option<i64> {
+        use crate::Edges;
+        let edge = match self.axis {
+            SplitAxis::Columns if self.start == tile.right() && edges.contains(Edges::Right) => {
+                tile.right()
+            }
+            SplitAxis::Columns if self.end == tile.offset.0 && edges.contains(Edges::Left) => {
+                tile.offset.0
+            }
+            SplitAxis::Rows(_)
+                if self.cross.0 == tile.offset.0
+                    && self.start == tile.bottom()
+                    && edges.contains(Edges::Bottom) =>
+            {
+                tile.bottom()
+            }
+            SplitAxis::Rows(_)
+                if self.cross.0 == tile.offset.0
+                    && self.end == tile.offset.1
+                    && edges.contains(Edges::Top) =>
+            {
+                tile.offset.1
+            }
+            _ => return None,
+        };
+        let along = match self.axis {
+            SplitAxis::Columns => pointer.0,
+            SplitAxis::Rows(_) => pointer.1,
+        };
+        Some((i64::from(along) - i64::from(edge)).abs())
+    }
+}
+
+impl TileSizes {
+    pub fn resize(&mut self, divider: Divider, (dx, dy): Point) {
+        let delta = match divider.axis {
+            SplitAxis::Columns => dx,
+            SplitAxis::Rows(_) => dy,
+        };
+        let before = i64::from(divider.before);
+        let after = i64::from(divider.after);
+        // A tile that is already below the preferred minimum can still be grown.
+        let delta = i64::from(delta).clamp(before.min(64) - before, after - after.min(64));
+        let ratios = match divider.axis {
+            SplitAxis::Columns => &mut self.columns,
+            SplitAxis::Rows(column) => self.rows.entry(column).or_default(),
+        };
+        ratios.insert(
+            divider.index,
+            (divider.cumulative + delta) as f64 / divider.total as f64,
+        );
+    }
+
+    pub fn apply(&self, tiles: &mut [Tile]) {
+        let mut columns: Vec<_> = tiles
+            .chunk_by_mut(|a, b| a.offset.0 == b.offset.0)
+            .collect();
+        let mut widths: Vec<_> = columns
+            .iter()
+            .map(|column| (column[0].offset.0, column[0].size.0))
+            .collect();
+        resize_axis(&mut widths, &self.columns);
+        for (index, (column, (x, width))) in columns.iter_mut().zip(widths).enumerate() {
+            for tile in column.iter_mut() {
+                tile.offset.0 = x;
+                tile.size.0 = width;
+            }
+            if let Some(ratios) = self.rows.get(&index) {
+                let mut heights: Vec<_> = column
+                    .iter()
+                    .map(|tile| (tile.offset.1, tile.size.1))
+                    .collect();
+                resize_axis(&mut heights, ratios);
+                for (tile, (y, height)) in column.iter_mut().zip(heights) {
+                    tile.offset.1 = y;
+                    tile.size.1 = height;
+                }
+            }
+        }
+    }
+}
+
+fn resize_axis(spans: &mut [(i32, i32)], ratios: &BTreeMap<usize, f64>) {
+    if spans.len() < 2
+        || ratios.is_empty()
+        || spans
+            .windows(2)
+            .any(|pair| pair[0].0 + pair[0].1 > pair[1].0)
+    {
+        return;
+    }
+    let total: i64 = spans.iter().map(|&(_, length)| i64::from(length)).sum();
+    let count = spans.len();
+    let mut original_end = 0;
+    let mut start = 0;
+    for (index, (offset, length)) in spans.iter_mut().enumerate() {
+        let original_start = original_end;
+        original_end += i64::from(*length);
+        let end = if index + 1 == count {
+            total
+        } else {
+            ratios
+                .get(&index)
+                .filter(|value| value.is_finite())
+                .map_or(original_end, |value| {
+                    (total as f64 * value.clamp(0.0, 1.0)).round() as i64
+                })
+                .clamp(start + 1, total - (count - index - 1) as i64)
+        };
+        *offset += (start - original_start) as i32;
+        *length = (end - start) as i32;
+        start = end;
+    }
+}
+
+pub fn dividers(tiles: &[Tile]) -> Vec<Divider> {
+    fn along(spans: &[(i32, i32)], cross: (i32, i32), axis: SplitAxis) -> Vec<Divider> {
+        let total = spans.iter().map(|&(_, length)| i64::from(length)).sum();
+        let mut cumulative = 0;
+        spans
+            .windows(2)
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                let (offset, before) = pair[0];
+                let (end, after) = pair[1];
+                cumulative += i64::from(before);
+                let start = offset + before;
+                (end >= start).then_some(Divider {
+                    axis,
+                    index,
+                    start,
+                    end,
+                    cross,
+                    before,
+                    after,
+                    cumulative,
+                    total,
+                })
+            })
+            .collect()
+    }
+    let columns: Vec<_> = tiles.chunk_by(|a, b| a.offset.0 == b.offset.0).collect();
+    let Some(first) = columns.first() else {
+        return Vec::new();
+    };
+    let widths: Vec<_> = columns
+        .iter()
+        .map(|column| (column[0].offset.0, column[0].size.0))
+        .collect();
+    let mut result = along(
+        &widths,
+        (first[0].offset.1, first.last().unwrap().bottom()),
+        SplitAxis::Columns,
+    );
+    for (index, column) in columns.iter().enumerate() {
+        let heights: Vec<_> = column
+            .iter()
+            .map(|tile| (tile.offset.1, tile.size.1))
+            .collect();
+        result.extend(along(
+            &heights,
+            (column[0].offset.0, column[0].right()),
+            SplitAxis::Rows(index),
+        ));
+    }
+    result
+}
+
 /// Picks the candidate closest to `from` in `direction`, preferring windows that overlap it
 /// on the other axis. Coordinates are global so this also crosses outputs.
 pub(crate) fn neighbor<K: Clone>(
@@ -264,6 +471,57 @@ mod tests {
         assert!(layout[1].offset.1 < layout[2].offset.1);
         let monocle = tiles(area(), 3, LayoutKind::Monocle, 0.6);
         assert!(monocle.iter().all(|tile| *tile == area().inset((1, 1))));
+    }
+
+    #[test]
+    fn drags_keep_neighboring_tiles_aligned_and_leave_other_rows_alone() {
+        let mut layout = tiles(area(), 4, LayoutKind::Grid, 0.5);
+        let before = layout.clone();
+        let mut sizes = TileSizes::default();
+        let column = dividers(&layout)
+            .into_iter()
+            .find(|divider| divider.axis == SplitAxis::Columns)
+            .unwrap();
+        sizes.resize(column, (120, 0));
+        sizes.apply(&mut layout);
+        assert_eq!(layout[0].size.0, before[0].size.0 + 120);
+        assert_eq!(layout[1].size.0, layout[0].size.0);
+        assert_eq!(layout[2].size.0, before[2].size.0 - 120);
+
+        let row = dividers(&layout)
+            .into_iter()
+            .find(|divider| divider.axis == SplitAxis::Rows(0))
+            .unwrap();
+        let right = [layout[2], layout[3]];
+        sizes.resize(row, (0, 100));
+        layout = tiles(area(), 4, LayoutKind::Grid, 0.5);
+        sizes.apply(&mut layout);
+        assert_eq!(layout[0].size.1, before[0].size.1 + 100);
+        assert_eq!(layout[1].size.1, before[1].size.1 - 100);
+        assert_eq!(layout[2..], right);
+        assert!(layout[0].intersect(layout[1]).is_none());
+
+        let smaller = Tile {
+            size: (800, 500),
+            ..area()
+        };
+        let mut scaled = tiles(smaller, 4, LayoutKind::Grid, 0.5);
+        sizes.apply(&mut scaled);
+        let fraction =
+            |tiles: &[Tile]| tiles[0].size.0 as f64 / f64::from(tiles[0].size.0 + tiles[2].size.0);
+        assert!((fraction(&scaled) - fraction(&layout)).abs() < 0.002);
+    }
+
+    #[test]
+    fn large_drag_keeps_the_neighbor_available() {
+        let mut layout = tiles(area(), 3, LayoutKind::Master, 0.6);
+        let divider = dividers(&layout)[0];
+        let mut sizes = TileSizes::default();
+        sizes.resize(divider, (i32::MAX, 0));
+        sizes.apply(&mut layout);
+        assert_eq!(layout[1].size.0, 64);
+        assert_eq!(layout[2].size.0, 64);
+        assert!(layout[0].intersect(layout[1]).is_none());
     }
 
     #[test]

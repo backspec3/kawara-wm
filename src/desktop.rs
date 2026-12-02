@@ -394,6 +394,8 @@ struct Input {
     seat: wl_seat::WlSeat,
     pointer: Option<wl_pointer::WlPointer>,
     cursor: Option<wp_cursor_shape_device_v1::WpCursorShapeDeviceV1>,
+    cursor_serial: Option<u32>,
+    cursor_shape: Option<wp_cursor_shape_device_v1::Shape>,
     surface: Option<ObjectId>,
     location: Point,
     pressed: Option<Control>,
@@ -455,6 +457,7 @@ impl Input {
             pointer.release();
         }
         self.surface = None;
+        self.cursor_serial = None;
         self.pressed = None;
         self.project_scroll = ProjectScroll::default();
     }
@@ -1058,6 +1061,8 @@ impl Desktop {
                 seat,
                 pointer: None,
                 cursor: None,
+                cursor_serial: None,
+                cursor_shape: None,
                 surface: None,
                 location: (0, 0),
                 pressed: None,
@@ -1740,6 +1745,33 @@ impl Desktop {
             }
         }
         self.popup.as_ref().map(|_| (Control::Cancel, None))
+    }
+
+    fn background_output(&self, surface: &ObjectId) -> Option<&ObjectId> {
+        self.screens
+            .iter()
+            .find_map(|(id, screen)| (&screen.background.surface.id() == surface).then_some(id))
+    }
+
+    fn update_cursor(wm: &mut Wm, id: &ObjectId) {
+        use wp_cursor_shape_device_v1::Shape;
+        let input = &wm.desktop.input[id];
+        let shape = input
+            .surface
+            .as_ref()
+            .and_then(|surface| wm.desktop.background_output(surface))
+            .and_then(|output| wm.divider_at(output, input.location))
+            .map_or(Shape::Default, |divider| match divider.axis {
+                crate::tiling::SplitAxis::Columns => Shape::ColResize,
+                crate::tiling::SplitAxis::Rows(_) => Shape::RowResize,
+            });
+        let input = wm.desktop.input.get_mut(id).unwrap();
+        if let (Some(cursor), Some(serial)) = (&input.cursor, input.cursor_serial) {
+            if input.cursor_shape != Some(shape) {
+                cursor.set_shape(serial, shape);
+                input.cursor_shape = Some(shape);
+            }
+        }
     }
 
     fn panel_origin(&self, surface: &ObjectId, outputs: &[(ObjectId, Point)]) -> Point {
@@ -2530,6 +2562,10 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
         let Some(input) = wm.desktop.input.get_mut(id) else {
             return;
         };
+        let update_cursor = matches!(
+            &event,
+            wl_pointer::Event::Enter { .. } | wl_pointer::Event::Motion { .. }
+        );
         match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -2539,12 +2575,12 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
             } => {
                 input.surface = Some(surface.id());
                 input.location = (surface_x as i32, surface_y as i32);
-                if let Some(cursor) = &input.cursor {
-                    cursor.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default);
-                }
+                input.cursor_serial = Some(serial);
+                input.cursor_shape = None;
             }
             wl_pointer::Event::Leave { .. } => {
                 input.surface = None;
+                input.cursor_serial = None;
                 input.pressed = None;
                 input.project_scroll = ProjectScroll::default();
                 if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| &popup.seat == id) {
@@ -2580,6 +2616,26 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 let pressed = input.pressed.take();
                 let location = input.location;
                 let surface = input.surface.clone();
+                if button == BTN_LEFT {
+                    if state == wl_pointer::ButtonState::Released {
+                        if let Some((_, seat)) = wm.seats.get_mut(id) {
+                            seat.boundary_pressed = false;
+                        }
+                    } else if let Some(output) = surface
+                        .as_ref()
+                        .and_then(|surface| wm.desktop.background_output(surface))
+                        .filter(|output| wm.divider_at(output, location).is_some())
+                        .cloned()
+                    {
+                        if let Some((_, seat)) = wm.seats.get_mut(id) {
+                            seat.boundary_pressed = true;
+                            wm.pending_actions
+                                .push((id.clone(), Action::ResizeBoundary(output, location)));
+                            wm.desktop.manager.manage_dirty();
+                        }
+                        return;
+                    }
+                }
                 if button == BTN_LEFT
                     && state == wl_pointer::ButtonState::Released
                     && pressed == Some(Control::Setting(Operation::VolumeSlider))
@@ -2717,6 +2773,9 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 }
             }
             _ => {}
+        }
+        if update_cursor {
+            Desktop::update_cursor(wm, id);
         }
     }
 }
