@@ -1,0 +1,158 @@
+#!/bin/sh
+# Starts River without a display (headless backend), runs KawaraWM with test windows and
+# checks its services, window arrangement and recovery after a crash.
+#
+#   ./scripts/smoke-test            # uses target/debug/kawara-wm (builds it)
+#   KAWARAWM_EXECUTABLE=... ./scripts/smoke-test
+#
+# Needs: river, dbus-run-session. Optional: foot (test windows), gdbus (D-Bus checks),
+# grim (screenshot), wtype (key presses).
+set -eu
+
+if [ "${1:-}" != --inner ]; then
+    command -v river >/dev/null 2>&1 || { echo "smoke-test: river is not installed" >&2; exit 77; }
+    project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+    if [ -z "${KAWARAWM_EXECUTABLE:-}" ]; then
+        cargo build --quiet --manifest-path "$project_dir/Cargo.toml"
+        KAWARAWM_EXECUTABLE="$project_dir/target/debug/kawara-wm"
+    fi
+    export KAWARAWM_EXECUTABLE
+    exec dbus-run-session -- "$0" --inner
+fi
+
+work=$(mktemp -d)
+chmod 700 "$work"
+log="$work/kawarawm.log"
+river_log="$work/river.log"
+cleanup() {
+    [ -n "${river_pid:-}" ] && kill "$river_pid" 2>/dev/null || true
+    wait 2>/dev/null || true
+    if [ "${keep:-0}" = 1 ]; then echo "smoke-test: logs kept in $work"; else rm -rf "$work"; fi
+}
+trap cleanup EXIT INT TERM
+
+unset WAYLAND_DISPLAY DISPLAY WAYLAND_SOCKET
+export XDG_RUNTIME_DIR="$work"
+export XDG_STATE_HOME="$work/state" XDG_CONFIG_HOME="$work/config"
+export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+export KAWARAWM_LOG="$log" KAWARAWM_DEBUG=1
+mkdir -p "$XDG_CONFIG_HOME/kawarawm"
+cat > "$XDG_CONFIG_HOME/kawarawm/config.toml" <<'EOF'
+[general]
+xdg_autostart = false
+[idle]
+lock_after = 0
+screen_off_after = 0
+[[rule]]
+app_id = "smoke-floating"
+floating = true
+[[rule]]
+app_id = "smoke-elsewhere"
+project = 3
+EOF
+
+fail() {
+    keep=1
+    echo "smoke-test: FAIL: $*" >&2
+    echo "--- kawarawm.log"; cat "$log" 2>/dev/null || true
+    echo "--- river.log"; tail -n 40 "$river_log" || true
+    exit 1
+}
+pass() { echo "smoke-test: ok: $*"; }
+wait_for() {
+    # wait_for <pattern> <message>
+    i=0
+    until grep -q -- "$1" "$log" 2>/dev/null; do
+        i=$((i + 1)); [ "$i" -gt 150 ] && fail "$2"
+        sleep 0.1
+    done
+}
+
+# Same restart loop as start-desktop.
+river -no-xwayland -c '
+    attempts=0
+    while :; do
+        "$KAWARAWM_EXECUTABLE"
+        status=$?
+        [ "$status" -eq 0 ] && break
+        attempts=$((attempts + 1))
+        echo "kawara-wm exited with $status" >&2
+        [ "$attempts" -ge 3 ] && break
+        export KAWARAWM_RESTARTED=1
+        sleep 1
+    done
+' >"$river_log" 2>&1 &
+river_pid=$!
+
+i=0
+while ! ls "$work"/wayland-* >/dev/null 2>&1; do
+    i=$((i + 1)); [ "$i" -gt 50 ] && fail "River did not create a Wayland socket"
+    sleep 0.1
+done
+WAYLAND_DISPLAY=$(cd "$work" && ls wayland-* | grep -v lock | head -n 1)
+export WAYLAND_DISPLAY
+wait_for "output added" "KawaraWM did not report an output"
+pass "River and KawaraWM started"
+
+if command -v gdbus >/dev/null 2>&1; then
+    call() { gdbus call --session --timeout 5 "$@"; }
+    info=$(call --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.GetServerInformation)
+    case $info in *KawaraWM*) pass "notification server answers: $info" ;; *) fail "notification server: $info" ;; esac
+    id=$(call --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+        --method org.freedesktop.Notifications.Notify smoke 0 "" "Smoke test" "Hello <b>world</b>" \
+        '["default","Open"]' '{"urgency": <byte 1>}' 3000)
+    case $id in *"uint32 "[1-9]*) pass "notification shown: $id" ;; *) fail "Notify returned $id" ;; esac
+    host=$(call --dest org.kde.StatusNotifierWatcher --object-path /StatusNotifierWatcher \
+        --method org.freedesktop.DBus.Properties.Get org.kde.StatusNotifierWatcher IsStatusNotifierHostRegistered)
+    case $host in *true*) pass "tray watcher answers" ;; *) fail "tray watcher: $host" ;; esac
+    cookie=$(call --dest org.freedesktop.ScreenSaver --object-path /org/freedesktop/ScreenSaver \
+        --method org.freedesktop.ScreenSaver.Inhibit smoke "testing")
+    case $cookie in *"uint32 "*) pass "screensaver inhibit: $cookie" ;; *) fail "Inhibit returned $cookie" ;; esac
+fi
+
+if command -v foot >/dev/null 2>&1; then
+    foot --app-id smoke-a sleep 60 >/dev/null 2>&1 &
+    foot --app-id smoke-b sleep 60 >/dev/null 2>&1 &
+    foot --app-id smoke-floating sleep 60 >/dev/null 2>&1 &
+    foot --app-id smoke-elsewhere sleep 60 >/dev/null 2>&1 &
+    wait_for 'arrange "smoke-a" project 1 -> Tiled' "smoke-a was not tiled"
+    wait_for 'arrange "smoke-b" project 1 -> Tiled' "smoke-b was not tiled"
+    wait_for 'arrange "smoke-elsewhere" project 3 -> Tiled' "the project rule was not applied"
+    sleep 1
+    if grep -q 'arrange "smoke-floating" project 1 -> Tiled' "$log"; then
+        fail "the floating rule was not applied"
+    fi
+    pass "windows tiled, floating and project rules applied"
+fi
+
+if command -v wtype >/dev/null 2>&1; then
+    wtype -M logo -k Tab -m logo
+    wtype -M logo -k Right -m logo
+    wtype -M logo -M alt -k 2 -m alt -m logo
+    wtype -M logo -M alt -k 1 -m alt -m logo
+    sleep 1
+    pass "sent key bindings"
+fi
+
+if command -v grim >/dev/null 2>&1; then
+    grim "$work/screen.png" && pass "screenshot $(wc -c <"$work/screen.png") bytes"
+fi
+
+# Crash the window manager and make sure it comes back with the windows in place.
+before=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
+wm_pid=$(pgrep -n -x kawara-wm || true)
+[ -n "$wm_pid" ] || fail "KawaraWM is not running"
+kill -ABRT "$wm_pid"
+wait_for "restarted; windows keep their projects" "KawaraWM was not restarted after a crash"
+sleep 2
+pgrep -x kawara-wm >/dev/null || fail "the restarted KawaraWM exited"
+if command -v foot >/dev/null 2>&1; then
+    after=$(grep -c 'arrange "smoke-elsewhere" project 3' "$log" || true)
+    [ "$after" -gt "$before" ] || fail "windows did not keep their projects after the restart"
+fi
+pass "KawaraWM restarted after a simulated crash and kept window projects"
+
+kill -0 "$river_pid" 2>/dev/null || fail "River exited"
+if grep -n "panicked" "$log"; then fail "KawaraWM panicked"; fi
+echo "smoke-test: PASS"
