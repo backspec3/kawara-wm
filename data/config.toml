@@ -1,0 +1,88 @@
+# KawaraWM の設定 / KawaraWM configuration
+# 保存したら Super+Alt+R で再読み込みできます。
+# Reload with Super+Alt+R after saving.
+# 行頭の # を外すと有効になります。値は既定値です。
+
+# ログイン時に起動するコマンド
+# autostart = ["nm-applet --indicator", "blueman-applet"]
+
+[general]
+# terminal = "foot"
+# animations = true
+# layout = "grid"          # grid / master / monocle
+# gap = 8
+# master_ratio = 0.55
+# twelve_hour_clock = false
+# default_bindings = true  # false にすると下の [bindings] だけを使う
+# xdg_autostart = true     # ~/.config/autostart と /etc/xdg/autostart
+
+[appearance]
+# font = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"
+# wallpaper = "~/Pictures/wallpaper.jpg"   # PNG または JPEG
+# wallpaper_mode = "fill"  # fill / fit / stretch / center
+# border_width = 2
+# border_color = "#7ac3b8"
+# cursor_theme = "Adwaita"
+# cursor_size = 24
+
+[keyboard]
+# layout = "jp,us"         # 2 つ以上で Super+Alt+Space で切り替え
+# variant = ""
+# options = "ctrl:nocaps"
+# repeat_rate = 25
+# repeat_delay = 600
+# numlock = false
+
+[touchpad]
+# tap = true
+# natural_scroll = true
+# disable_while_typing = true
+# accel_speed = 0.0        # -1.0〜1.0
+# click_method = "clickfinger"   # none / button-areas / clickfinger
+# scroll_factor = 1.0
+
+[mouse]
+# natural_scroll = false
+# accel_profile = "flat"   # flat / adaptive
+# accel_speed = 0.0
+# left_handed = false
+
+[idle]
+# lock_after = 300         # 秒。0 で無効
+# screen_off_after = 600   # 秒。0 で無効
+# lock_before_sleep = true
+
+[night_light]
+# enabled = false
+# start = "20:00"
+# end = "06:30"
+# temperature = 4000
+
+[commands]
+# lock = "swaylock -f -c 101927"
+# polkit_agent = "auto"    # auto / none / コマンド
+# display_settings = "wdisplays"
+# screenshot_dir = "~/Pictures/Screenshots"
+# backlight = "intel_backlight"
+
+# キー割り当て。既定の割り当てを上書きし、"none" で無効にします。
+[bindings]
+# "Super+Return" = "spawn foot"
+# "Super+E" = "spawn nautilus"
+# "Super+Q" = "none"
+
+# 窓ごとのルール。app_id と title は * を使えます。
+# [[rule]]
+# app_id = "org.gnome.Calculator"
+# floating = true
+#
+# [[rule]]
+# app_id = "firefox*"
+# project = 2
+
+# ディスプレイ設定（wlr-randr で適用）
+# [[output]]
+# name = "eDP-1"
+# scale = 1.5
+# mode = "1920x1080@60"
+# position = [0, 0]

@@ -6,7 +6,7 @@ use std::{
     thread,
     time::Duration,
 };
-use wayland_client::{protocol::wl_callback, Connection, Dispatch, QueueHandle};
+use wayland_client::{Connection, QueueHandle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -194,19 +194,6 @@ fn worker(
         }
         connection.display().sync(&queue, ());
         let _ = connection.flush();
-    }
-}
-
-impl Dispatch<wl_callback::WlCallback, ()> for Wm {
-    fn event(
-        wm: &mut Self,
-        _: &wl_callback::WlCallback,
-        _: wl_callback::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        wm.desktop.update_quick_settings();
     }
 }
 

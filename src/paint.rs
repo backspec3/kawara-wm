@@ -123,6 +123,31 @@ impl Canvas {
         }
     }
 
+    /// Draws straight-alpha RGBA pixels that were already scaled to device pixels.
+    pub fn blit(&mut self, image: &crate::image::Rgba, (x, y): (i32, i32)) {
+        let left = x * self.scale;
+        let top = y * self.scale;
+        for row in 0..image.height as i32 {
+            for column in 0..image.width as i32 {
+                let i = ((row * image.width as i32 + column) * 4) as usize;
+                let p = &image.pixels[i..i + 4];
+                let color = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+                self.pixel(left + column, top + row, color, p[3]);
+            }
+        }
+    }
+
+    /// Builds an opaque canvas from an image, composited over `color`.
+    pub fn from_rgba(image: &crate::image::Rgba, color: Color) -> Self {
+        let mut canvas = Self::new(image.width as i32, image.height as i32, 1, color);
+        canvas.blit(image, (0, 0));
+        canvas
+    }
+
+    pub fn device_scale(&self) -> i32 {
+        self.scale
+    }
+
     pub fn text(
         &mut self,
         fonts: &Fonts,
@@ -136,11 +161,7 @@ impl Canvas {
         let limit = (limit * self.scale) as f32;
         let size = size * self.scale as f32;
         for c in text.chars().filter(|c| !c.is_control()) {
-            let font = fonts
-                .fallback
-                .as_ref()
-                .filter(|font| !fonts.primary.has_glyph(c) && font.has_glyph(c))
-                .unwrap_or(&fonts.primary);
+            let font = glyph_font(fonts, c);
             let (metrics, bitmap) = font.rasterize(c, size);
             if x + metrics.advance_width > limit {
                 break;
@@ -158,6 +179,73 @@ impl Canvas {
             x += metrics.advance_width;
         }
     }
+}
+
+fn glyph_font(fonts: &Fonts, c: char) -> &Font {
+    fonts
+        .fallback
+        .as_ref()
+        .filter(|font| !fonts.primary.has_glyph(c) && font.has_glyph(c))
+        .unwrap_or(&fonts.primary)
+}
+
+/// The logical width of `text` at `size`.
+pub fn measure(fonts: &Fonts, text: &str, size: f32) -> f32 {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| glyph_font(fonts, c).metrics(c, size).advance_width)
+        .sum()
+}
+
+/// Breaks `text` into at most `max_lines` lines that fit `width`, ending with "…" when cut.
+pub fn wrap(fonts: &Fonts, text: &str, size: f32, width: f32, max_lines: usize) -> Vec<String> {
+    let max_lines = max_lines.max(1);
+    let mut lines: Vec<String> = Vec::new();
+    let mut truncated = false;
+    'paragraphs: for paragraph in text.split('\n') {
+        if lines.len() == max_lines {
+            truncated = true;
+            break;
+        }
+        let mut line = String::new();
+        let mut line_width = 0.0;
+        for c in paragraph.chars().filter(|c| !c.is_control()) {
+            let advance = glyph_font(fonts, c).metrics(c, size).advance_width;
+            if line_width + advance > width && !line.is_empty() {
+                if lines.len() + 1 == max_lines {
+                    lines.push(line);
+                    truncated = true;
+                    break 'paragraphs;
+                }
+                // Prefer breaking at the last space for Latin text.
+                let carry = match line.rfind(' ') {
+                    Some(at) if at > 0 && c != ' ' => {
+                        let rest = line[at + 1..].to_owned();
+                        line.truncate(at);
+                        rest
+                    }
+                    _ => String::new(),
+                };
+                lines.push(std::mem::replace(&mut line, carry));
+                line_width = measure(fonts, &line, size);
+            }
+            if c == ' ' && line.is_empty() {
+                continue;
+            }
+            line.push(c);
+            line_width += advance;
+        }
+        lines.push(line);
+    }
+    if truncated {
+        let ellipsis = measure(fonts, "…", size);
+        let last = lines.last_mut().unwrap();
+        while !last.is_empty() && measure(fonts, last, size) + ellipsis > width {
+            last.pop();
+        }
+        last.push('…');
+    }
+    lines
 }
 
 pub fn background() -> Canvas {

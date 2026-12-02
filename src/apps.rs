@@ -18,7 +18,7 @@ pub struct App {
     desktop_file: Option<PathBuf>,
 }
 
-fn executable(program: &OsStr) -> bool {
+pub fn executable(program: &OsStr) -> bool {
     use std::os::unix::fs::PermissionsExt;
 
     let exists = |path: &Path| {
@@ -170,6 +170,16 @@ pub fn search(apps: &[App], query: &str) -> Vec<usize> {
         .collect();
     ranked.sort_unstable();
     ranked.into_iter().map(|(_, index)| index).collect()
+}
+
+pub fn reap_child(child: Child) {
+    reap(child);
+}
+
+/// Runs a command line through `sh -c`, as written in the configuration.
+pub fn spawn_shell(command: &str) -> io::Result<()> {
+    reap(Command::new("sh").arg("-c").arg(command).spawn()?);
+    Ok(())
 }
 
 fn reap(mut child: Child) {

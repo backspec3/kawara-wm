@@ -1,10 +1,16 @@
 use crate::{
     apps,
+    clock::{relative, LocalTime},
+    config::WallpaperMode,
+    image::Rgba,
     locale::text as tr,
+    notify::{Notification, Notifications, Urgency},
     paint,
+    power::Battery,
     protocol::window_management,
     quick::{Kind, Operation, Quick, Status},
-    Action, Output, Point, SessionAction, Wm, PROJECT_COUNT,
+    tiling::LayoutKind,
+    tray, Action, Output, Point, PowerAction, SessionAction, Wm, PROJECT_COUNT,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +18,9 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::fd::{AsFd, OwnedFd},
+    path::PathBuf,
     ptr::NonNull,
+    time::Instant,
 };
 use wayland_client::{
     backend::ObjectId,
@@ -41,35 +49,79 @@ const ACCENT: u32 = 0x8ce4d5;
 const PANEL: u32 = 0x141f2d;
 const EDGE: u32 = 0x314254;
 const BUTTON: u32 = 0x26374a;
+const SELECTED: u32 = 0x345664;
 const MENU: u32 = 0x1b2939;
+const DANGER: u32 = 0x79414b;
+const DANGER_SELECTED: u32 = 0x995562;
+const WARNING: u32 = 0xffb5a7;
 const ROW: i32 = 34;
-const QUICK_WIDTH: i32 = 128;
 const QUICK_MIN_WIDTH: i32 = 300;
 const TOUCHPAD_PROJECT_STEP: f64 = 24.0;
+const TOAST_WIDTH: i32 = 340;
+const BTN_LEFT: u32 = 0x110;
+const BTN_RIGHT: u32 = 0x111;
+const BTN_MIDDLE: u32 = 0x112;
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Control {
     Apps,
     Terminal,
-    Cycle,
     Project(usize),
     SessionMenu(usize),
     SessionCommand(usize, SessionAction),
-    Exit,
+    Power,
+    AskPower(PowerAction),
+    RunPower(PowerAction),
     Cancel,
-    ConfirmExit,
     Launch(usize),
     Previous,
     Next,
     Quick(Kind),
     Setting(Operation),
+    Task(ObjectId),
+    TaskClose(ObjectId),
+    Layout,
+    KeyboardLayout,
+    Clock,
+    Notifications,
+    NotificationAction(u32, String),
+    NotificationClose(u32),
+    HistoryRemove(u32),
+    ClearNotifications,
+    ToggleDnd,
+    ToggleNightLight,
+    DisplaySettings,
+    EditConfig,
+    Clipboard,
+    ClipboardPick(usize),
+    ClipboardClear,
+    Tray(usize),
+    TrayActivate { key: String, x: i32, y: i32 },
+    TraySecondary { key: String, x: i32, y: i32 },
+    TrayMenu { key: String },
+    TrayMenuItem { key: String, id: i32 },
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Task {
+    pub id: ObjectId,
+    pub label: String,
+    pub focused: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PanelState {
     pub active: usize,
     pub occupied: [bool; PROJECT_COUNT],
-    pub title: String,
+    pub urgent: [bool; PROJECT_COUNT],
+    pub layout: LayoutKind,
+    pub tasks: Vec<Task>,
+    pub clock: String,
+    pub battery: Option<Battery>,
+    pub keyboard_layout: Option<String>,
+    pub unread: usize,
+    pub dnd: bool,
+    pub night_light: bool,
 }
 
 type Rect = (i32, i32, i32, i32);
@@ -78,50 +130,82 @@ fn contains((x, y, w, h): Rect, (px, py): Point) -> bool {
     px >= x && py >= y && px < x + w && py < y + h
 }
 
-fn panel_buttons(width: i32, can_exit: bool) -> Vec<(Rect, Control)> {
+fn panel_buttons(
+    width: i32,
+    can_exit: bool,
+    state: &PanelState,
+    tray: usize,
+) -> Vec<(Rect, Control)> {
     let mut buttons = vec![
         ((10, 7, 63, 34), Control::Apps),
         ((80, 7, 38, 34), Control::Terminal),
     ];
-    let quick_right = if can_exit { 42 } else { 8 };
-    let right = quick_right
-        + if width >= QUICK_MIN_WIDTH {
-            QUICK_WIDTH
-        } else {
-            0
-        };
-    let step = ((width - right - 134) / PROJECT_COUNT as i32).clamp(12, 34);
-    for project in 0..PROJECT_COUNT {
-        let x = 130 + project as i32 * step;
-        if x + step <= width - right {
-            buttons.push(((x, 9, step - 3, 30), Control::Project(project)));
-        }
+    let mut right = width - 8;
+    let mut take = |w: i32, control: Control, buttons: &mut Vec<(Rect, Control)>| {
+        right -= w;
+        buttons.push(((right, 7, w, 34), control));
+        right -= 4;
+    };
+    if can_exit && width >= 180 {
+        take(30, Control::Power, &mut buttons);
     }
-    let cycle_x = buttons.last().map_or(130, |((x, _, w, _), _)| x + w + 13);
-    if width - right - cycle_x >= 78 {
-        buttons.push(((cycle_x, 7, 76, 34), Control::Cycle));
+    if width >= 520 {
+        take(126, Control::Clock, &mut buttons);
+    }
+    if state.battery.is_some() && width >= 600 {
+        take(58, Control::Power, &mut buttons);
     }
     if width >= QUICK_MIN_WIDTH {
-        let mut x = width - right;
-        for kind in Kind::ALL {
-            let button_width = if kind == Kind::Audio { 55 } else { 30 };
-            buttons.push(((x, 7, button_width, 34), Control::Quick(kind)));
-            x += button_width + 4;
+        for kind in Kind::ALL.into_iter().rev() {
+            take(
+                if kind == Kind::Audio { 55 } else { 30 },
+                Control::Quick(kind),
+                &mut buttons,
+            );
         }
     }
-    if can_exit && width >= 180 {
-        buttons.push(((width - 38, 7, 28, 34), Control::Exit));
+    if state.keyboard_layout.is_some() && width >= 640 {
+        take(36, Control::KeyboardLayout, &mut buttons);
+    }
+    if width >= 800 {
+        for index in (0..tray).rev() {
+            take(26, Control::Tray(index), &mut buttons);
+        }
+    }
+    let right = right - 6;
+    let step = ((right - 130 - 60) / PROJECT_COUNT as i32).clamp(12, 30);
+    let mut x = 130;
+    for project in 0..PROJECT_COUNT {
+        if x + step > right {
+            break;
+        }
+        buttons.push(((x, 9, step - 3, 30), Control::Project(project)));
+        x += step;
+    }
+    if x + 40 <= right {
+        buttons.push(((x + 6, 7, 30, 34), Control::Layout));
+        x += 46;
+    }
+    let available = right - x - 6;
+    let count = state.tasks.len() as i32;
+    if count > 0 && available > 48 {
+        let w = ((available - 4 * (count - 1)) / count).min(220);
+        if w >= 48 {
+            for (index, task) in state.tasks.iter().enumerate() {
+                buttons.push((
+                    (x + 6 + index as i32 * (w + 4), 7, w, 34),
+                    Control::Task(task.id.clone()),
+                ));
+            }
+        }
     }
     buttons
 }
 
-fn over_projects(width: i32, can_exit: bool, x: i32) -> bool {
-    let mut projects =
-        panel_buttons(width, can_exit)
-            .into_iter()
-            .filter_map(|((left, _, width, _), control)| {
-                matches!(control, Control::Project(_)).then_some((left, left + width))
-            });
+fn over_projects(buttons: &[(Rect, Control)], x: i32) -> bool {
+    let mut projects = buttons.iter().filter_map(|((left, _, width, _), control)| {
+        matches!(control, Control::Project(_)).then_some((*left, left + width))
+    });
     projects.next().is_some_and(|(left, right)| {
         x >= left && x < projects.next_back().map_or(right, |(_, right)| right)
     })
@@ -185,13 +269,27 @@ impl Layer {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct DrawnPanel {
+    state: PanelState,
+    status: Status,
+    tray: u64,
+}
+
 struct Screen {
     background: Layer,
     viewport: wp_viewport::WpViewport,
     panel: Layer,
     size: Point,
-    drawn_panel: Option<PanelState>,
-    drawn_status: Option<Status>,
+    wallpaper: u64,
+    drawn: Option<DrawnPanel>,
+}
+
+struct Toast {
+    id: u32,
+    layer: Layer,
+    size: Point,
+    drawn: Option<(u64, String)>,
 }
 
 struct KeyboardState {
@@ -345,12 +443,16 @@ impl Input {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 enum MenuKind {
     Apps,
-    Exit,
+    Power,
+    Confirm(PowerAction),
     Quick(Kind),
     Session(usize),
+    Clipboard,
+    Notifications,
+    TrayMenu(String),
 }
 
 const SESSION_ACTIONS: [(SessionAction, (&str, &str)); 3] = [
@@ -365,11 +467,64 @@ const SESSION_ACTIONS: [(SessionAction, (&str, &str)); 3] = [
     ),
 ];
 
-struct Popup {
-    layer: Layer,
-    output: ObjectId,
-    seat: ObjectId,
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum RowStyle {
+    Normal,
+    Toggle(bool),
+    Danger,
+    Separator,
+    Disabled,
+    Slider,
+}
+
+#[derive(Clone, Debug)]
+struct Row {
+    label: String,
+    detail: Option<String>,
+    control: Option<Control>,
+    style: RowStyle,
+}
+
+impl Row {
+    fn new(label: impl Into<String>, control: Control) -> Self {
+        Self {
+            label: label.into(),
+            detail: None,
+            control: Some(control),
+            style: RowStyle::Normal,
+        }
+    }
+
+    fn style(mut self, style: RowStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    fn detail(mut self, detail: String) -> Self {
+        self.detail = Some(detail);
+        self
+    }
+
+    fn selectable(&self) -> bool {
+        self.control.is_some() && !matches!(self.style, RowStyle::Separator | RowStyle::Disabled)
+    }
+}
+
+/// Data a popup draws from, borrowed from the desktop.
+struct Sources<'a> {
+    apps: &'a [apps::App],
+    quick: Option<&'a Quick>,
+    notifications: &'a Notifications,
+    clipboard: &'a [String],
+    tray_menu: Option<&'a (String, Vec<tray::MenuItem>)>,
+    can_hibernate: bool,
+    night_light: Option<bool>,
+}
+
+/// What a popup shows, independent of its surface.
+struct Menu {
     kind: MenuKind,
+    anchor: i32,
     query: String,
     results: Vec<usize>,
     selected: usize,
@@ -378,76 +533,296 @@ struct Popup {
     volume_preview: Option<u8>,
 }
 
-impl Popup {
-    fn rows(&self) -> usize {
-        ((self.size.1 - 124) / ROW).clamp(1, 9) as usize
+struct Popup {
+    layer: Layer,
+    output: ObjectId,
+    seat: ObjectId,
+    menu: Menu,
+}
+
+impl std::ops::Deref for Popup {
+    type Target = Menu;
+
+    fn deref(&self) -> &Menu {
+        &self.menu
+    }
+}
+
+impl std::ops::DerefMut for Popup {
+    fn deref_mut(&mut self) -> &mut Menu {
+        &mut self.menu
+    }
+}
+
+impl Menu {
+    fn header(&self) -> i32 {
+        match self.kind {
+            MenuKind::Apps | MenuKind::Quick(_) | MenuKind::Notifications | MenuKind::Clipboard => {
+                76
+            }
+            _ => 50,
+        }
+    }
+
+    /// Rows shown at once; space for the page buttons is only reserved when needed.
+    fn visible_rows(&self, len: usize) -> usize {
+        let fits = ((self.size.1 - self.header() - 14) / ROW).clamp(0, 9) as usize;
+        if len <= fits {
+            len.max(1)
+        } else {
+            ((self.size.1 - self.header() - 48) / ROW).clamp(1, 9) as usize
+        }
     }
 
     fn page(&self, len: usize) -> (usize, usize) {
-        let rows = self.rows();
+        let rows = self.visible_rows(len);
         let first = self.selected.min(len.saturating_sub(1)) / rows * rows;
         (first, rows)
     }
 
-    fn controls(&self, quick: &Quick) -> Vec<(Rect, Control)> {
-        let (width, height) = self.size;
-        if let MenuKind::Session(project) = self.kind {
-            let mut controls = vec![((width - 44, 10, 32, 30), Control::Cancel)];
-            controls.extend(
-                SESSION_ACTIONS
+    fn rows(&self, sources: &Sources) -> Vec<Row> {
+        match &self.kind {
+            MenuKind::Apps => self
+                .results
+                .iter()
+                .map(|&index| Row::new(sources.apps[index].name.clone(), Control::Launch(index)))
+                .collect(),
+            MenuKind::Quick(kind) => sources
+                .quick
+                .map_or(&[][..], |quick| quick.entries(*kind))
+                .iter()
+                .map(|(label, operation)| {
+                    let row = Row::new(label.clone(), Control::Setting(operation.clone()));
+                    if *operation == Operation::VolumeSlider {
+                        row.style(RowStyle::Slider)
+                    } else {
+                        row
+                    }
+                })
+                .collect(),
+            MenuKind::Session(project) => SESSION_ACTIONS
+                .iter()
+                .map(|(action, (en, ja))| {
+                    Row::new(tr(en, ja), Control::SessionCommand(*project, *action))
+                })
+                .collect(),
+            MenuKind::Power => {
+                let mut rows = vec![
+                    Row::new(
+                        tr("Lock screen", "画面をロック"),
+                        Control::RunPower(PowerAction::Lock),
+                    ),
+                    Row::new(
+                        tr("Log out…", "ログアウト…"),
+                        Control::AskPower(PowerAction::Logout),
+                    ),
+                    Row::new(
+                        tr("Suspend", "サスペンド"),
+                        Control::RunPower(PowerAction::Suspend),
+                    ),
+                ];
+                if sources.can_hibernate {
+                    rows.push(Row::new(
+                        tr("Hibernate", "ハイバネート"),
+                        Control::RunPower(PowerAction::Hibernate),
+                    ));
+                }
+                rows.push(Row::new(
+                    tr("Restart…", "再起動…"),
+                    Control::AskPower(PowerAction::Reboot),
+                ));
+                rows.push(
+                    Row::new(
+                        tr("Shut down…", "シャットダウン…"),
+                        Control::AskPower(PowerAction::PowerOff),
+                    )
+                    .style(RowStyle::Danger),
+                );
+                rows
+            }
+            MenuKind::Confirm(_) => Vec::new(),
+            MenuKind::Clipboard => {
+                let mut rows: Vec<Row> = sources
+                    .clipboard
                     .iter()
                     .enumerate()
-                    .map(|(row, (action, _))| {
-                        (
-                            (10, 50 + row as i32 * ROW, width - 20, ROW - 2),
-                            Control::SessionCommand(project, *action),
+                    .map(|(index, text)| {
+                        let preview: String = text
+                            .split('\n')
+                            .map(str::trim)
+                            .find(|line| !line.is_empty())
+                            .unwrap_or_default()
+                            .chars()
+                            .take(120)
+                            .collect();
+                        Row::new(preview, Control::ClipboardPick(index))
+                    })
+                    .collect();
+                if !rows.is_empty() {
+                    rows.push(
+                        Row::new(tr("Clear history", "履歴を消去"), Control::ClipboardClear)
+                            .style(RowStyle::Danger),
+                    );
+                }
+                rows
+            }
+            MenuKind::Notifications => {
+                let dnd = sources.notifications.do_not_disturb;
+                let mut rows =
+                    vec![
+                        Row::new(tr("Do not disturb", "通知を表示しない"), Control::ToggleDnd)
+                            .style(RowStyle::Toggle(dnd)),
+                    ];
+                if let Some(on) = sources.night_light {
+                    rows.push(
+                        Row::new(tr("Night light", "夜間モード"), Control::ToggleNightLight)
+                            .style(RowStyle::Toggle(on)),
+                    );
+                }
+                rows.push(Row::new(
+                    tr("Display settings…", "ディスプレイ設定…"),
+                    Control::DisplaySettings,
+                ));
+                rows.push(Row::new(
+                    tr("Edit configuration…", "設定ファイルを編集…"),
+                    Control::EditConfig,
+                ));
+                let now = Instant::now();
+                let mut history = sources.notifications.history().peekable();
+                if history.peek().is_some() {
+                    rows.push(Row {
+                        label: String::new(),
+                        detail: None,
+                        control: None,
+                        style: RowStyle::Separator,
+                    });
+                }
+                for (notification, at) in history {
+                    let text = if notification.summary.is_empty() {
+                        notification.body.replace('\n', " ")
+                    } else {
+                        notification.summary.clone()
+                    };
+                    let app = if notification.app_name.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{} · ", notification.app_name)
+                    };
+                    rows.push(
+                        Row::new(
+                            format!("{app}{text}"),
+                            Control::HistoryRemove(notification.id),
                         )
-                    }),
-            );
-            return controls;
+                        .detail(relative(now.saturating_duration_since(at))),
+                    );
+                }
+                if sources.notifications.history_len() > 0 {
+                    rows.push(
+                        Row::new(
+                            tr("Clear all notifications", "通知をすべて消去"),
+                            Control::ClearNotifications,
+                        )
+                        .style(RowStyle::Danger),
+                    );
+                }
+                rows
+            }
+            MenuKind::TrayMenu(key) => sources
+                .tray_menu
+                .filter(|(menu_key, _)| menu_key == key)
+                .map(|(_, items)| {
+                    items
+                        .iter()
+                        .map(|item| {
+                            if item.separator {
+                                return Row {
+                                    label: String::new(),
+                                    detail: None,
+                                    control: None,
+                                    style: RowStyle::Separator,
+                                };
+                            }
+                            let label =
+                                format!("{}{}", "    ".repeat(item.depth as usize), item.label);
+                            let row = Row::new(
+                                label,
+                                Control::TrayMenuItem {
+                                    key: key.clone(),
+                                    id: item.id,
+                                },
+                            );
+                            match (item.enabled, item.toggle) {
+                                (false, _) => row.style(RowStyle::Disabled),
+                                (true, Some(on)) => row.style(RowStyle::Toggle(on)),
+                                _ => row,
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
         }
-        if self.kind == MenuKind::Exit {
+    }
+
+    fn controls(&self, sources: &Sources) -> Vec<(Rect, Control)> {
+        let (width, height) = self.size;
+        if let MenuKind::Confirm(action) = self.kind {
             return vec![
                 ((14, height - 48, (width - 42) / 2, 34), Control::Cancel),
                 (
                     (width / 2 + 7, height - 48, (width - 42) / 2, 34),
-                    Control::ConfirmExit,
+                    Control::RunPower(action),
                 ),
             ];
         }
-
-        let (first, rows) = self.page(self.len(quick));
+        let rows = self.rows(sources);
+        let (first, visible) = self.page(rows.len());
         let mut controls = vec![((width - 44, 10, 32, 30), Control::Cancel)];
-        let range = first..(first + rows).min(self.len(quick));
-        for (row, index) in range.enumerate() {
-            let control = match self.kind {
-                MenuKind::Quick(kind) => Control::Setting(quick.entries(kind)[index].1.clone()),
-                _ => Control::Launch(self.results[index]),
-            };
-            controls.push(((10, 76 + row as i32 * ROW, width - 20, ROW - 2), control));
+        let header = self.header();
+        for (row, index) in (first..(first + visible).min(rows.len())).enumerate() {
+            if let Some(control) = rows[index]
+                .control
+                .clone()
+                .filter(|_| rows[index].selectable())
+            {
+                controls.push((
+                    (10, header + row as i32 * ROW, width - 20, ROW - 2),
+                    control,
+                ));
+            }
         }
         if first > 0 {
             controls.push(((10, height - 40, 92, 30), Control::Previous));
         }
-        if first + rows < self.len(quick) {
+        if first + visible < rows.len() {
             controls.push(((width - 102, height - 40, 92, 30), Control::Next));
         }
         controls
     }
 
-    fn len(&self, quick: &Quick) -> usize {
-        match self.kind {
-            MenuKind::Quick(kind) => quick.entries(kind).len(),
-            MenuKind::Session(_) => SESSION_ACTIONS.len(),
-            _ => self.results.len(),
+    fn advance(&mut self, delta: isize, sources: &Sources) {
+        let rows = self.rows(sources);
+        if rows.is_empty() {
+            return;
         }
-    }
-
-    fn advance(&mut self, delta: isize, quick: &Quick) {
-        self.selected = self
-            .selected
-            .saturating_add_signed(delta)
-            .min(self.len(quick).saturating_sub(1));
+        let mut index = self.selected.min(rows.len() - 1);
+        let step = delta.signum();
+        let mut remaining = delta.unsigned_abs();
+        while remaining > 0 {
+            let next = index.saturating_add_signed(step).min(rows.len() - 1);
+            if next == index {
+                break;
+            }
+            index = next;
+            if rows[index].selectable() {
+                remaining -= 1;
+            }
+        }
+        if !rows[index].selectable() {
+            index = (0..rows.len())
+                .find(|&i| rows[i].selectable())
+                .unwrap_or(index);
+        }
+        self.selected = index;
         self.dirty = true;
     }
 
@@ -456,6 +831,11 @@ impl Popup {
         self.selected = 0;
         self.dirty = true;
     }
+}
+
+pub struct Wallpaper {
+    pub path: Option<PathBuf>,
+    pub mode: WallpaperMode,
 }
 
 pub struct Desktop {
@@ -469,12 +849,25 @@ pub struct Desktop {
     screens: HashMap<ObjectId, Screen>,
     input: HashMap<ObjectId, Input>,
     wallpaper: paint::Canvas,
+    wallpaper_image: Option<Rgba>,
+    wallpaper_mode: WallpaperMode,
+    wallpaper_revision: u64,
     apps: Vec<apps::App>,
     popup: Option<Popup>,
     quick: Quick,
-    error: Option<String>,
-    notice: Option<String>,
+    pub notifications: Notifications,
+    toasts: Vec<Toast>,
+    tray: Vec<tray::Item>,
+    tray_revision: u64,
+    tray_menu: Option<(String, Vec<tray::MenuItem>)>,
+    clipboard_view: Vec<String>,
+    pub can_hibernate: bool,
+    pub night_light: Option<bool>,
     exit_requested: bool,
+}
+
+fn visible_tray(items: &[tray::Item]) -> impl Iterator<Item = &tray::Item> {
+    items.iter().filter(|item| !item.passive)
 }
 
 impl Desktop {
@@ -483,9 +876,10 @@ impl Desktop {
         manager: RiverWindowManagerV1,
         qh: &QueueHandle<Wm>,
         connection: Connection,
+        wallpaper: &Wallpaper,
     ) -> Result<Self, Box<dyn Error>> {
         let font = paint::load_font().map_err(io::Error::other)?;
-        Ok(Self {
+        let mut desktop = Self {
             manager,
             registry: globals.registry().clone(),
             compositor: globals.bind(qh, 4..=4, ())?,
@@ -496,13 +890,82 @@ impl Desktop {
             screens: HashMap::new(),
             input: HashMap::new(),
             wallpaper: paint::background(),
+            wallpaper_image: None,
+            wallpaper_mode: WallpaperMode::Fill,
+            wallpaper_revision: 0,
             apps: Vec::new(),
             popup: None,
             quick: Quick::new(connection, qh.clone()),
-            error: None,
-            notice: None,
+            notifications: Notifications::default(),
+            toasts: Vec::new(),
+            tray: Vec::new(),
+            tray_revision: 0,
+            tray_menu: None,
+            clipboard_view: Vec::new(),
+            can_hibernate: false,
+            night_light: None,
             exit_requested: false,
-        })
+        };
+        if let Err(error) = desktop.set_wallpaper(wallpaper) {
+            desktop.error(io::Error::other(error));
+        }
+        Ok(desktop)
+    }
+
+    pub fn set_wallpaper(&mut self, wallpaper: &Wallpaper) -> Result<(), String> {
+        self.wallpaper_mode = wallpaper.mode;
+        self.wallpaper_revision += 1;
+        self.wallpaper_image = None;
+        let Some(path) = &wallpaper.path else {
+            return Ok(());
+        };
+        let image = crate::image::load(path)?;
+        self.wallpaper_image = Some(image);
+        Ok(())
+    }
+
+    fn wallpaper_for(
+        &self,
+        (width, height): Point,
+    ) -> (paint::Canvas, Option<(f64, f64, f64, f64)>) {
+        let Some(image) = &self.wallpaper_image else {
+            return (paint::background(), None);
+        };
+        let (iw, ih) = (f64::from(image.width), f64::from(image.height));
+        let (ow, oh) = (f64::from(width.max(1)), f64::from(height.max(1)));
+        match self.wallpaper_mode {
+            WallpaperMode::Stretch => (paint::Canvas::from_rgba(image, 0x101927), None),
+            WallpaperMode::Fill => {
+                // Crop the image to the output's aspect ratio through the viewport source.
+                let scale = (iw / ow).min(ih / oh);
+                let (sw, sh) = (ow * scale, oh * scale);
+                (
+                    paint::Canvas::from_rgba(image, 0x101927),
+                    Some(((iw - sw) / 2.0, (ih - sh) / 2.0, sw, sh)),
+                )
+            }
+            WallpaperMode::Fit | WallpaperMode::Center => {
+                let scale = if self.wallpaper_mode == WallpaperMode::Fit {
+                    (ow / iw).min(oh / ih)
+                } else {
+                    1.0
+                };
+                let target = (
+                    ((iw * scale) as u32).clamp(1, width.max(1) as u32 * 2),
+                    ((ih * scale) as u32).clamp(1, height.max(1) as u32 * 2),
+                );
+                let resized = image.resize(target.0, target.1);
+                let mut canvas = paint::Canvas::new(width, height, 1, 0x101927);
+                canvas.blit(
+                    &resized,
+                    (
+                        (width - target.0 as i32) / 2,
+                        (height - target.1 as i32) / 2,
+                    ),
+                );
+                (canvas, None)
+            }
+        }
     }
 
     pub fn bind_seat(&mut self, id: ObjectId, name: u32, qh: &QueueHandle<Wm>) {
@@ -534,6 +997,16 @@ impl Desktop {
                 keymap: None,
             },
         );
+    }
+
+    pub fn wl_seats(&self) -> Vec<(ObjectId, wl_seat::WlSeat)> {
+        let mut seats: Vec<_> = self
+            .input
+            .iter()
+            .map(|(id, input)| (id.clone(), input.seat.clone()))
+            .collect();
+        seats.sort_by_key(|(id, _)| id.protocol_id());
+        seats
     }
 
     pub fn bind_output(
@@ -579,6 +1052,10 @@ impl Desktop {
         self.exit_requested
     }
 
+    pub fn begin_exit(&mut self) {
+        self.exit_requested = true;
+    }
+
     pub fn is_menu_open(&self) -> bool {
         self.popup.is_some()
     }
@@ -592,17 +1069,17 @@ impl Desktop {
         }
     }
 
-    pub fn update_quick_settings(&mut self) {
+    /// Picks up finished quick-settings work; returns whether anything changed.
+    pub fn update_quick_settings(&mut self) -> bool {
         if !self.quick.update() {
-            return;
+            return false;
         }
         if let Some(popup) = &mut self.popup {
             if matches!(popup.kind, MenuKind::Quick(_)) {
-                popup.selected = popup.selected.min(popup.len(&self.quick).saturating_sub(1));
                 popup.dirty = true;
             }
         }
-        self.manager.manage_dirty();
+        true
     }
 
     pub fn menu_focus(&self, seat: &ObjectId) -> Option<&RiverShellSurfaceV1> {
@@ -612,31 +1089,159 @@ impl Desktop {
             .map(|popup| &popup.layer.role)
     }
 
+    fn internal(&mut self, summary: String, body: String, urgency: Urgency) -> u32 {
+        let id = self.notifications.internal_id();
+        self.notifications.add(
+            Notification {
+                id,
+                app_name: "KawaraWM".into(),
+                summary,
+                body,
+                actions: Vec::new(),
+                urgency,
+                value: None,
+                desktop_entry: None,
+                transient: true,
+                timeout: Some(std::time::Duration::from_secs(
+                    if urgency == Urgency::Critical { 10 } else { 4 },
+                )),
+                internal: true,
+            },
+            Instant::now(),
+        );
+        id
+    }
+
     pub fn error(&mut self, error: io::Error) {
-        eprintln!("desktop: {error}");
-        self.notice = None;
-        self.error = Some(error.to_string());
-        self.invalidate_panel();
+        crate::log!("desktop: {error}");
+        self.internal(error.to_string(), String::new(), Urgency::Critical);
     }
 
     pub fn notice(&mut self, text: String) {
-        self.error = None;
-        self.notice = Some(text);
-        self.invalidate_panel();
+        self.internal(text, String::new(), Urgency::Normal);
     }
 
-    pub fn clear_notice(&mut self) {
-        if self.notice.take().is_some() {
-            self.invalidate_panel();
+    pub fn notice_with_body(&mut self, text: String, body: String) -> u32 {
+        self.internal(text, body, Urgency::Normal)
+    }
+
+    pub fn set_tray(&mut self, items: Vec<tray::Item>) {
+        if self.tray != items {
+            self.tray = items;
+            self.tray_revision += 1;
         }
     }
 
-    fn invalidate_panel(&mut self) {
-        for screen in self.screens.values_mut() {
-            screen.drawn_panel = None;
+    pub fn tray_menu(&mut self, key: String, items: Vec<tray::MenuItem>) {
+        if let Some(popup) = &mut self.popup {
+            if popup.kind == MenuKind::TrayMenu(key.clone()) {
+                popup.dirty = true;
+            }
+        }
+        self.tray_menu = Some((key, items));
+    }
+
+    /// The popup and the data it reads, borrowed separately.
+    fn split(&mut self) -> (&mut Option<Popup>, Sources<'_>) {
+        (
+            &mut self.popup,
+            Sources {
+                apps: &self.apps,
+                quick: Some(&self.quick),
+                notifications: &self.notifications,
+                clipboard: &self.clipboard_view,
+                tray_menu: self.tray_menu.as_ref(),
+                can_hibernate: self.can_hibernate,
+                night_light: self.night_light,
+            },
+        )
+    }
+
+    /// Lets a click on an internal notification run its action.
+    pub fn add_default_action(&mut self, id: u32) {
+        self.notifications
+            .set_actions(id, vec![("default".into(), String::new())]);
+    }
+
+    fn sources(&self) -> Sources<'_> {
+        Sources {
+            apps: &self.apps,
+            quick: Some(&self.quick),
+            notifications: &self.notifications,
+            clipboard: &self.clipboard_view,
+            tray_menu: self.tray_menu.as_ref(),
+            can_hibernate: self.can_hibernate,
+            night_light: self.night_light,
         }
     }
 
+    pub fn refresh_popup(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            popup.dirty = true;
+        }
+    }
+
+    pub fn set_clipboard_view(&mut self, history: &[String]) {
+        self.clipboard_view = history.to_vec();
+        if let Some(popup) = &mut self.popup {
+            if popup.kind == MenuKind::Clipboard {
+                popup.selected = popup.selected.min(history.len());
+                popup.dirty = true;
+            }
+        }
+    }
+
+    fn open(
+        &mut self,
+        kind: MenuKind,
+        output: ObjectId,
+        seat: ObjectId,
+        anchor: i32,
+        qh: &QueueHandle<Wm>,
+    ) {
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.output == output && popup.kind == kind)
+        {
+            self.close_menu();
+            return;
+        }
+        self.close_menu();
+        if kind == MenuKind::Apps {
+            self.apps = apps::catalog();
+        }
+        if let MenuKind::Quick(kind) = kind {
+            self.quick.watch(Some(kind));
+        }
+        if kind == MenuKind::Notifications {
+            self.notifications.mark_read();
+        }
+        let layer = Layer::new(&self.compositor, &self.manager, qh, 2);
+        let mut popup = Popup {
+            layer,
+            output,
+            seat,
+            menu: Menu {
+                kind,
+                anchor,
+                query: String::new(),
+                results: (0..self.apps.len()).collect(),
+                selected: 0,
+                dirty: true,
+                size: (0, 0),
+                volume_preview: None,
+            },
+        };
+        let sources = self.sources();
+        if !popup.rows(&sources).first().is_some_and(Row::selectable) {
+            popup.advance(1, &sources);
+            popup.advance(-1, &sources);
+        }
+        self.popup = Some(popup);
+    }
+
+    /// Handles menu-related controls. Returns true when an application was launched.
     pub fn control(
         &mut self,
         control: Control,
@@ -644,56 +1249,28 @@ impl Desktop {
         output: Option<ObjectId>,
         qh: &QueueHandle<Wm>,
     ) -> bool {
-        match control {
-            Control::Apps | Control::Exit | Control::Quick(_) | Control::SessionMenu(_) => {
-                let Some(output) = output else { return false };
-                let kind = match control {
-                    Control::Apps => MenuKind::Apps,
-                    Control::Quick(kind) => MenuKind::Quick(kind),
-                    Control::SessionMenu(project) => MenuKind::Session(project),
-                    _ => MenuKind::Exit,
-                };
-                if self
-                    .popup
-                    .as_ref()
-                    .is_some_and(|popup| popup.output == output && popup.kind == kind)
-                {
-                    self.close_menu();
-                    return false;
-                }
+        let menu = match &control {
+            Control::Apps => Some(MenuKind::Apps),
+            Control::Power => Some(MenuKind::Power),
+            Control::AskPower(action) => Some(MenuKind::Confirm(*action)),
+            Control::Quick(kind) => Some(MenuKind::Quick(*kind)),
+            Control::SessionMenu(project) => Some(MenuKind::Session(*project)),
+            Control::Clock | Control::Notifications => Some(MenuKind::Notifications),
+            Control::Clipboard => Some(MenuKind::Clipboard),
+            Control::TrayMenu { key } => Some(MenuKind::TrayMenu(key.clone())),
+            _ => None,
+        };
+        if let Some(kind) = menu {
+            let Some(output) = output else { return false };
+            let anchor = self.anchor_for(&kind, &output);
+            if matches!(kind, MenuKind::Confirm(_)) {
                 self.close_menu();
-                if kind == MenuKind::Apps {
-                    self.apps = apps::catalog();
-                }
-                if let MenuKind::Quick(kind) = kind {
-                    self.quick.watch(Some(kind));
-                }
-                let layer = Layer::new(&self.compositor, &self.manager, qh, 2);
-                self.popup = Some(Popup {
-                    layer,
-                    output,
-                    seat,
-                    kind,
-                    query: String::new(),
-                    results: (0..self.apps.len()).collect(),
-                    selected: 0,
-                    dirty: true,
-                    size: (0, 0),
-                    volume_preview: None,
-                });
             }
+            self.open(kind, output, seat, anchor, qh);
+            return false;
+        }
+        match control {
             Control::Cancel => self.close_menu(),
-            Control::ConfirmExit => {
-                if self.manager.version() >= 4
-                    && self
-                        .popup
-                        .as_ref()
-                        .is_some_and(|popup| popup.kind == MenuKind::Exit)
-                {
-                    self.exit_requested = true;
-                    self.manager.exit_session();
-                }
-            }
             Control::Terminal | Control::Launch(_) => {
                 let result = match control {
                     Control::Launch(index) => {
@@ -711,27 +1288,21 @@ impl Desktop {
                 };
                 self.close_menu();
                 match result {
-                    Ok(()) => {
-                        if self.error.take().is_some() {
-                            for screen in self.screens.values_mut() {
-                                screen.drawn_panel = None;
-                            }
-                        }
-                        return true;
-                    }
+                    Ok(()) => return true,
                     Err(error) => self.error(error),
                 }
             }
             Control::Previous | Control::Next => {
-                if let Some(popup) = self.popup.as_mut() {
-                    let step = popup.rows() as isize;
+                let (popup, sources) = self.split();
+                if let Some(popup) = popup.as_mut() {
+                    let step = popup.visible_rows(popup.rows(&sources).len()) as isize;
                     popup.advance(
                         if control == Control::Previous {
                             -step
                         } else {
                             step
                         },
-                        &self.quick,
+                        &sources,
                     );
                 }
             }
@@ -746,38 +1317,102 @@ impl Desktop {
                     }
                 }
             }
-            Control::Project(_) | Control::Cycle | Control::SessionCommand(_, _) => {
-                self.close_menu()
-            }
+            _ => self.close_menu(),
         }
         false
     }
 
+    fn anchor_for(&self, kind: &MenuKind, output: &ObjectId) -> i32 {
+        let Some(screen) = self.screens.get(output) else {
+            return 10;
+        };
+        let Some(drawn) = &screen.drawn else {
+            return 10;
+        };
+        let buttons = panel_buttons(
+            screen.size.0,
+            self.manager.version() >= 4,
+            &drawn.state,
+            visible_tray(&self.tray).count(),
+        );
+        let find = |wanted: &dyn Fn(&Control) -> bool| {
+            buttons
+                .iter()
+                .find(|(_, control)| wanted(control))
+                .map(|((x, _, _, _), _)| *x)
+        };
+        match kind {
+            MenuKind::Session(project) => find(&|c| *c == Control::Project(*project)).unwrap_or(10),
+            MenuKind::TrayMenu(key) => {
+                let index = visible_tray(&self.tray).position(|item| &item.key == key);
+                index
+                    .and_then(|index| find(&|c| *c == Control::Tray(index)))
+                    .unwrap_or(10)
+            }
+            MenuKind::Apps | MenuKind::Clipboard => 10,
+            _ => i32::MAX,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         outputs: &[(ObjectId, Output)],
         state: &PanelState,
         fullscreen_outputs: &HashSet<&ObjectId>,
+        toast_output: Option<&ObjectId>,
         qh: &QueueHandle<Wm>,
     ) -> io::Result<()> {
+        let can_exit = self.manager.version() >= 4;
+        let tray: Vec<tray::Item> = visible_tray(&self.tray).cloned().collect();
         for (id, output) in outputs {
             let (width, height) = output.dimensions;
             if width <= 0 || height <= 0 {
                 continue;
             }
-            let screen = self.screens.entry(id.clone()).or_insert_with(|| {
+            if !self.screens.contains_key(id) {
                 let background = Layer::new(&self.compositor, &self.manager, qh, 1);
                 let viewport = self.viewporter.get_viewport(&background.surface, qh, ());
                 let panel = Layer::new(&self.compositor, &self.manager, qh, 2);
-                Screen {
-                    background,
-                    viewport,
-                    panel,
-                    size: (0, 0),
-                    drawn_panel: None,
-                    drawn_status: None,
+                self.screens.insert(
+                    id.clone(),
+                    Screen {
+                        background,
+                        viewport,
+                        panel,
+                        size: (0, 0),
+                        wallpaper: 0,
+                        drawn: None,
+                    },
+                );
+            }
+            let needs_wallpaper = {
+                let screen = &self.screens[id];
+                screen.size != output.dimensions || screen.wallpaper != self.wallpaper_revision
+            };
+            if needs_wallpaper {
+                let (canvas, source) = if self.wallpaper_image.is_some() {
+                    self.wallpaper_for(output.dimensions)
+                } else {
+                    (paint::Canvas::new(1, 1, 1, 0), None)
+                };
+                let screen = self.screens.get_mut(id).unwrap();
+                screen.viewport.set_destination(width, height);
+                match source {
+                    Some((x, y, w, h)) => screen.viewport.set_source(x, y, w, h),
+                    None => screen.viewport.set_source(-1.0, -1.0, -1.0, -1.0),
                 }
-            });
+                let picture = if self.wallpaper_image.is_some() {
+                    &canvas
+                } else {
+                    &self.wallpaper
+                };
+                screen.background.commit(&self.shm, picture, qh)?;
+                screen.size = output.dimensions;
+                screen.wallpaper = self.wallpaper_revision;
+                screen.drawn = None;
+            }
+            let screen = self.screens.get_mut(id).unwrap();
             let (x, y) = output.position;
             screen.background.node.set_position(x, y);
             screen.panel.node.set_position(x, y);
@@ -787,69 +1422,145 @@ impl Desktop {
                 screen.panel.node.place_top();
             }
             screen.background.node.place_bottom();
-
-            if screen.size != output.dimensions {
-                screen.viewport.set_destination(width, height);
-                screen.background.commit(&self.shm, &self.wallpaper, qh)?;
-                screen.size = output.dimensions;
-                screen.drawn_panel = None;
-            }
-            if screen.drawn_panel.as_ref() != Some(state)
-                || screen.drawn_status.as_ref() != Some(&self.quick.status)
-            {
+            let drawn = DrawnPanel {
+                state: state.clone(),
+                status: self.quick.status.clone(),
+                tray: self.tray_revision,
+            };
+            if screen.drawn.as_ref() != Some(&drawn) {
                 let picture = draw_panel(
                     &self.font,
                     width,
-                    self.manager.version() >= 4,
+                    can_exit,
                     state,
-                    self.error.as_deref(),
-                    self.notice.as_deref(),
                     &self.quick.status,
+                    &tray,
                 );
                 screen.panel.commit(&self.shm, &picture, qh)?;
-                screen.drawn_panel = Some(state.clone());
-                screen.drawn_status = Some(self.quick.status.clone());
+                screen.drawn = Some(drawn);
             }
         }
-        if let Some(popup) = &mut self.popup {
-            if let Some((_, output)) = outputs.iter().find(|(id, _)| id == &popup.output) {
-                let (width, height) = output.dimensions;
-                let requested_height = match popup.kind {
-                    MenuKind::Exit => 148,
-                    MenuKind::Session(_) => 50 + 3 * ROW + 8,
-                    _ => 124 + popup.len(&self.quick).clamp(1, 9) as i32 * ROW,
-                };
-                let max_width = if matches!(popup.kind, MenuKind::Session(_)) {
-                    280
-                } else {
-                    400
-                };
-                let size = (
-                    (width - 20).clamp(1, max_width),
-                    (height - PANEL_HEIGHT - 16).clamp(1, requested_height),
-                );
-                let (x, y) = output.position;
-                let left = match popup.kind {
-                    MenuKind::Quick(_) => x + (width - size.0 - 10).max(0),
-                    MenuKind::Session(project) => {
-                        let anchor = panel_buttons(width, self.manager.version() >= 4)
-                            .into_iter()
-                            .find_map(|((left, _, _, _), control)| {
-                                (control == Control::Project(project)).then_some(left)
-                            });
-                        x + anchor.unwrap_or(10).min((width - size.0 - 10).max(0))
-                    }
-                    _ => x + 10,
-                };
-                popup.layer.node.set_position(left, y + PANEL_HEIGHT + 8);
-                popup.layer.node.place_top();
-                if popup.dirty || popup.size != size {
-                    popup.size = size;
-                    let picture = draw_popup(&self.font, &self.apps, popup, &self.quick);
-                    popup.layer.commit(&self.shm, &picture, qh)?;
-                    popup.dirty = false;
-                }
+        self.render_popup(outputs, qh)?;
+        self.render_toasts(outputs, toast_output, qh)?;
+        Ok(())
+    }
+
+    fn render_popup(
+        &mut self,
+        outputs: &[(ObjectId, Output)],
+        qh: &QueueHandle<Wm>,
+    ) -> io::Result<()> {
+        let sources = Sources {
+            apps: &self.apps,
+            quick: Some(&self.quick),
+            notifications: &self.notifications,
+            clipboard: &self.clipboard_view,
+            tray_menu: self.tray_menu.as_ref(),
+            can_hibernate: self.can_hibernate,
+            night_light: self.night_light,
+        };
+        let Some(popup) = &mut self.popup else {
+            return Ok(());
+        };
+        let Some((_, output)) = outputs.iter().find(|(id, _)| id == &popup.output) else {
+            return Ok(());
+        };
+        let (width, height) = output.dimensions;
+        let rows = popup.rows(&sources).len();
+        let requested_height = match popup.kind {
+            MenuKind::Confirm(_) => 148,
+            _ => popup.header() + rows.clamp(1, 9) as i32 * ROW + if rows > 9 { 48 } else { 14 },
+        };
+        let max_width = match popup.kind {
+            MenuKind::Session(_) | MenuKind::Power => 280,
+            MenuKind::Confirm(_) => 360,
+            _ => 420,
+        };
+        let size = (
+            (width - 20).clamp(1, max_width),
+            (height - PANEL_HEIGHT - 16).clamp(1, requested_height),
+        );
+        let (x, y) = output.position;
+        let left = if popup.anchor == i32::MAX {
+            x + (width - size.0 - 10).max(0)
+        } else if matches!(popup.kind, MenuKind::Confirm(_)) {
+            x + (width - size.0) / 2
+        } else {
+            x + popup.anchor.min((width - size.0 - 10).max(0))
+        };
+        let top = if matches!(popup.kind, MenuKind::Confirm(_)) {
+            y + (height - size.1) / 3
+        } else {
+            y + PANEL_HEIGHT + 8
+        };
+        popup.layer.node.set_position(left, top);
+        popup.layer.node.place_top();
+        if popup.dirty || popup.size != size {
+            popup.size = size;
+            let picture = draw_popup(&self.font, popup, &sources);
+            popup.layer.commit(&self.shm, &picture, qh)?;
+            popup.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn render_toasts(
+        &mut self,
+        outputs: &[(ObjectId, Output)],
+        target: Option<&ObjectId>,
+        qh: &QueueHandle<Wm>,
+    ) -> io::Result<()> {
+        let shown: Vec<Notification> = self.notifications.shown().into_iter().cloned().collect();
+        let revision = self.notifications.revision();
+        let (keep, remove): (Vec<Toast>, Vec<Toast>) = std::mem::take(&mut self.toasts)
+            .into_iter()
+            .partition(|toast| shown.iter().any(|notification| notification.id == toast.id));
+        for toast in remove {
+            toast.layer.destroy();
+        }
+        self.toasts = keep;
+        let Some((_, output)) = target
+            .and_then(|target| outputs.iter().find(|(id, _)| id == target))
+            .or_else(|| outputs.first())
+        else {
+            return Ok(());
+        };
+        let (ox, oy) = output.position;
+        let mut y = oy + PANEL_HEIGHT + 8;
+        let now = Instant::now();
+        for notification in &shown {
+            if !self.toasts.iter().any(|toast| toast.id == notification.id) {
+                self.toasts.push(Toast {
+                    id: notification.id,
+                    layer: Layer::new(&self.compositor, &self.manager, qh, 2),
+                    size: (0, 0),
+                    drawn: None,
+                });
             }
+            let age = self
+                .notifications
+                .age(notification.id, now)
+                .map(relative)
+                .unwrap_or_default();
+            let toast = self
+                .toasts
+                .iter_mut()
+                .find(|toast| toast.id == notification.id)
+                .unwrap();
+            let key = (revision, age.clone());
+            if toast.drawn.as_ref() != Some(&key) {
+                let picture = draw_toast(&self.font, notification);
+                toast.size = (
+                    picture.width / picture.device_scale(),
+                    picture.height / picture.device_scale(),
+                );
+                toast.layer.commit(&self.shm, &picture, qh)?;
+                toast.drawn = Some(key);
+            }
+            let x = ox + (output.dimensions.0 - toast.size.0 - 10).max(0);
+            toast.layer.node.set_position(x, y);
+            toast.layer.node.place_top();
+            y += toast.size.1 + 8;
         }
         Ok(())
     }
@@ -861,110 +1572,122 @@ impl Desktop {
             .filter(|popup| &popup.layer.surface.id() == surface)
         {
             return popup
-                .controls(&self.quick)
+                .controls(&self.sources())
                 .into_iter()
                 .find(|(rect, _)| contains(*rect, point))
                 .map(|(_, control)| (control, Some(popup.output.clone())));
         }
+        if let Some(toast) = self
+            .toasts
+            .iter()
+            .find(|toast| &toast.layer.surface.id() == surface)
+        {
+            let notification = self
+                .notifications
+                .shown()
+                .into_iter()
+                .find(|notification| notification.id == toast.id)?;
+            return toast_controls(notification, toast.size)
+                .into_iter()
+                .find(|(rect, _)| contains(*rect, point))
+                .map(|(_, control)| (control, None));
+        }
         for (id, screen) in &self.screens {
             if &screen.panel.surface.id() == surface {
-                return panel_buttons(screen.size.0, self.manager.version() >= 4)
-                    .into_iter()
-                    .find(|(rect, _)| contains(*rect, point))
-                    .map(|(_, control)| (control, Some(id.clone())))
-                    .or_else(|| self.popup.as_ref().map(|_| (Control::Cancel, None)));
+                let drawn = screen.drawn.as_ref()?;
+                return panel_buttons(
+                    screen.size.0,
+                    self.manager.version() >= 4,
+                    &drawn.state,
+                    visible_tray(&self.tray).count(),
+                )
+                .into_iter()
+                .find(|(rect, _)| contains(*rect, point))
+                .map(|(_, control)| (control, Some(id.clone())))
+                .or_else(|| self.popup.as_ref().map(|_| (Control::Cancel, None)));
             }
         }
         self.popup.as_ref().map(|_| (Control::Cancel, None))
     }
 
+    fn panel_origin(&self, surface: &ObjectId, outputs: &[(ObjectId, Point)]) -> Point {
+        self.screens
+            .iter()
+            .find(|(_, screen)| &screen.panel.surface.id() == surface)
+            .and_then(|(id, _)| outputs.iter().find(|(known, _)| known == id))
+            .map_or((0, 0), |(_, position)| *position)
+    }
+
     fn key(&mut self, id: &ObjectId, key: u32) -> Option<Control> {
         let (sym, character) = self.input.get(id)?.keymap.as_ref()?.key(key);
+        let sources = Sources {
+            apps: &self.apps,
+            quick: Some(&self.quick),
+            notifications: &self.notifications,
+            clipboard: &self.clipboard_view,
+            tray_menu: self.tray_menu.as_ref(),
+            can_hibernate: self.can_hibernate,
+            night_light: self.night_light,
+        };
         let popup = self.popup.as_mut().filter(|popup| &popup.seat == id)?;
-        if let MenuKind::Session(project) = popup.kind {
+        if let MenuKind::Confirm(action) = popup.kind {
             match sym {
                 keysyms::Escape => return Some(Control::Cancel),
                 keysyms::Return | keysyms::KP_Enter => {
-                    return Some(Control::SessionCommand(
-                        project,
-                        SESSION_ACTIONS[popup.selected].0,
-                    ));
+                    return Some(if popup.selected == 1 {
+                        Control::RunPower(action)
+                    } else {
+                        Control::Cancel
+                    });
                 }
-                keysyms::Up | keysyms::ISO_Left_Tab => popup.advance(-1, &self.quick),
-                keysyms::Down | keysyms::Tab => popup.advance(1, &self.quick),
+                keysyms::Tab | keysyms::Left | keysyms::Right | keysyms::ISO_Left_Tab => {
+                    popup.selected ^= 1;
+                    popup.dirty = true;
+                }
                 _ => return None,
             }
             self.manager.manage_dirty();
             return None;
         }
+        let rows = popup.rows(&sources);
+        let selected = rows.get(popup.selected);
         match sym {
             keysyms::Escape => return Some(Control::Cancel),
-            _ if matches!(popup.kind, MenuKind::Quick(_)) => {
-                let MenuKind::Quick(kind) = popup.kind else {
-                    unreachable!()
-                };
-                let selected = self
-                    .quick
-                    .entries(kind)
-                    .get(popup.selected)
-                    .map(|(_, action)| action);
-                match sym {
-                    keysyms::Return | keysyms::KP_Enter => {
-                        return selected
-                            .filter(|action| **action != Operation::VolumeSlider)
-                            .cloned()
-                            .map(Control::Setting);
-                    }
-                    keysyms::Left | keysyms::Right
-                        if selected == Some(&Operation::VolumeSlider) =>
-                    {
-                        let (volume, _) = self.quick.status.audio?;
-                        let delta = if sym == keysyms::Left { -5 } else { 5 };
-                        return Some(Control::Setting(Operation::SetVolume(
-                            (i16::from(volume) + delta).clamp(0, 100) as u8,
-                        )));
-                    }
-                    keysyms::Up | keysyms::ISO_Left_Tab => popup.advance(-1, &self.quick),
-                    keysyms::Down | keysyms::Tab => popup.advance(1, &self.quick),
-                    keysyms::Page_Up => popup.advance(-(popup.rows() as isize), &self.quick),
-                    keysyms::Page_Down => popup.advance(popup.rows() as isize, &self.quick),
-                    _ => return None,
-                }
-            }
             keysyms::Return | keysyms::KP_Enter => {
-                return if popup.kind == MenuKind::Exit {
-                    Some(if popup.selected == 1 {
-                        Control::ConfirmExit
-                    } else {
-                        Control::Cancel
-                    })
-                } else {
-                    popup
-                        .results
-                        .get(popup.selected)
-                        .copied()
-                        .map(Control::Launch)
-                };
+                return selected
+                    .filter(|row| row.selectable() && row.style != RowStyle::Slider)
+                    .and_then(|row| row.control.clone());
             }
-            keysyms::Tab | keysyms::Left | keysyms::Right if popup.kind == MenuKind::Exit => {
-                popup.selected ^= 1;
-                popup.dirty = true;
+            keysyms::Left | keysyms::Right
+                if selected.is_some_and(|row| row.style == RowStyle::Slider) =>
+            {
+                let (volume, _) = self.quick.status.audio?;
+                let delta = if sym == keysyms::Left { -5 } else { 5 };
+                return Some(Control::Setting(Operation::SetVolume(
+                    (i16::from(volume) + delta).clamp(0, 100) as u8,
+                )));
             }
-            _ if popup.kind == MenuKind::Exit => return None,
-            keysyms::Up => popup.advance(-1, &self.quick),
-            keysyms::Down => popup.advance(1, &self.quick),
-            keysyms::Page_Up => popup.advance(-(popup.rows() as isize), &self.quick),
-            keysyms::Page_Down => popup.advance(popup.rows() as isize, &self.quick),
-            keysyms::BackSpace => {
+            keysyms::Up | keysyms::ISO_Left_Tab => popup.advance(-1, &sources),
+            keysyms::Down | keysyms::Tab => popup.advance(1, &sources),
+            keysyms::Page_Up => {
+                let step = popup.visible_rows(rows.len()) as isize;
+                popup.advance(-step, &sources);
+            }
+            keysyms::Page_Down => {
+                let step = popup.visible_rows(rows.len()) as isize;
+                popup.advance(step, &sources);
+            }
+            keysyms::BackSpace if popup.kind == MenuKind::Apps => {
                 popup.query.pop();
                 popup.filter(&self.apps);
             }
-            _ => {
+            _ if popup.kind == MenuKind::Apps => {
                 if let Some(character) = character.filter(|_| popup.query.chars().count() < 90) {
                     popup.query.push(character);
                     popup.filter(&self.apps);
                 }
             }
+            _ => return None,
         }
         self.manager.manage_dirty();
         None
@@ -977,19 +1700,131 @@ impl Desktop {
     }
 }
 
+fn toast_controls(notification: &Notification, (width, height): Point) -> Vec<(Rect, Control)> {
+    let mut controls = vec![(
+        (width - 32, 6, 26, 26),
+        Control::NotificationClose(notification.id),
+    )];
+    let buttons: Vec<_> = notification
+        .actions
+        .iter()
+        .filter(|(key, _)| key != "default")
+        .take(3)
+        .collect();
+    if !buttons.is_empty() {
+        let w = (width - 24 - 6 * (buttons.len() as i32 - 1)) / buttons.len() as i32;
+        for (index, (key, _)) in buttons.iter().enumerate() {
+            controls.push((
+                (12 + index as i32 * (w + 6), height - 40, w, 30),
+                Control::NotificationAction(notification.id, key.clone()),
+            ));
+        }
+    }
+    let default = if notification.actions.iter().any(|(key, _)| key == "default") {
+        Control::NotificationAction(notification.id, "default".into())
+    } else {
+        Control::NotificationClose(notification.id)
+    };
+    controls.push(((0, 0, width, height), default));
+    controls
+}
+
+fn draw_toast(font: &paint::Fonts, notification: &Notification) -> paint::Canvas {
+    let width = TOAST_WIDTH;
+    let text_width = (width - 36) as f32;
+    let body = if notification.body.is_empty() {
+        Vec::new()
+    } else {
+        paint::wrap(font, &notification.body, 13.0, text_width, 4)
+    };
+    let summary = paint::wrap(font, &notification.summary, 14.0, text_width - 20.0, 2);
+    let actions = notification
+        .actions
+        .iter()
+        .filter(|(key, _)| key != "default")
+        .take(3)
+        .count();
+    let height = 30
+        + summary.len() as i32 * 20
+        + body.len() as i32 * 18
+        + if notification.value.is_some() { 24 } else { 0 }
+        + if actions > 0 { 44 } else { 0 }
+        + 10;
+    let mut image = paint::Canvas::new(width, height, 2, MENU);
+    let stripe = match notification.urgency {
+        Urgency::Critical => WARNING,
+        _ => ACCENT,
+    };
+    image.rect((0, 0, 3, height), stripe);
+    image.rect((0, height - 1, width, 1), EDGE);
+    image.text(
+        font,
+        &notification.app_name,
+        (14, 20, width - 40),
+        11.0,
+        MUTED,
+    );
+    image.text(font, "×", (width - 24, 24, width - 4), 17.0, MUTED);
+    let mut y = 40;
+    for line in &summary {
+        image.text(font, line, (14, y, width - 30), 14.0, INK);
+        y += 20;
+    }
+    for line in &body {
+        image.text(font, line, (14, y, width - 14), 13.0, MUTED);
+        y += 18;
+    }
+    if let Some(value) = notification.value {
+        let track = width - 80;
+        image.rounded((14, y - 6, track, 6), 3, EDGE);
+        image.rounded((14, y - 6, track * i32::from(value) / 100, 6), 3, ACCENT);
+        image.text(
+            font,
+            &format!("{value}%"),
+            (track + 24, y + 1, width - 8),
+            12.0,
+            INK,
+        );
+        y += 24;
+    }
+    let _ = y;
+    for (rect, control) in toast_controls(notification, (width, height)) {
+        if let Control::NotificationAction(_, key) = &control {
+            if key == "default" {
+                continue;
+            }
+            let label = notification
+                .actions
+                .iter()
+                .find(|(known, _)| known == key)
+                .map(|(_, label)| label.as_str())
+                .unwrap_or_default();
+            image.rounded(rect, 6, BUTTON);
+            image.text(
+                font,
+                label,
+                (rect.0 + 9, rect.1 + 20, rect.0 + rect.2 - 4),
+                13.0,
+                INK,
+            );
+        }
+    }
+    image
+}
+
 fn draw_panel(
     font: &paint::Fonts,
     width: i32,
     can_exit: bool,
     state: &PanelState,
-    error: Option<&str>,
-    notice: Option<&str>,
     status: &Status,
+    tray: &[tray::Item],
 ) -> paint::Canvas {
     let mut image = paint::Canvas::new(width, PANEL_HEIGHT, 2, PANEL);
     image.rect((0, 47, width, 1), EDGE);
-    let mut title_start = 130;
-    for ((x, y, w, h), control) in panel_buttons(width, can_exit) {
+    let mut drew_power = false;
+    let mut tasks = state.tasks.iter();
+    for ((x, y, w, h), control) in panel_buttons(width, can_exit, state, tray.len()) {
         match control {
             Control::Apps => {
                 image.rounded((x, y, w, h), 7, BUTTON);
@@ -1021,48 +1856,126 @@ fn draw_panel(
                     13.0,
                     color,
                 );
-                title_start = x + w + 20;
+                if state.urgent[project] && !selected {
+                    image.rounded((x + w / 2 - 3, y + h - 6, 6, 4), 2, WARNING);
+                }
             }
-            Control::Cycle => {
-                image.rounded((x, y, w, h), 7, BUTTON);
+            Control::Layout => {
+                let (lx, ly) = (x + 7, y + 9);
+                match state.layout {
+                    LayoutKind::Grid => {
+                        for (dx, dy) in [(0, 0), (9, 0), (0, 9), (9, 9)] {
+                            image.rounded((lx + dx, ly + dy, 7, 7), 1, MUTED);
+                        }
+                    }
+                    LayoutKind::Master => {
+                        image.rounded((lx, ly, 9, 16), 1, MUTED);
+                        image.rounded((lx + 11, ly, 5, 7), 1, MUTED);
+                        image.rounded((lx + 11, ly + 9, 5, 7), 1, MUTED);
+                    }
+                    LayoutKind::Monocle => {
+                        image.rounded((lx, ly, 16, 16), 2, MUTED);
+                        image.rounded((lx + 3, ly + 3, 10, 10), 1, PANEL);
+                    }
+                }
+            }
+            Control::Task(_) => {
+                // Task buttons are laid out in the same order as `state.tasks`.
+                let Some(task) = tasks.next() else {
+                    continue;
+                };
+                image.rounded(
+                    (x, y, w, h),
+                    7,
+                    if task.focused { SELECTED } else { BUTTON },
+                );
+                if task.focused {
+                    image.rect((x + 8, y + h - 3, w - 16, 2), ACCENT);
+                }
                 image.text(
                     font,
-                    tr("Windows", "ウィンドウ"),
-                    (x + 7, 30, x + w),
+                    &task.label,
+                    (x + 9, 29, x + w - 6),
                     13.0,
-                    INK,
+                    if task.focused { INK } else { MUTED },
                 );
-                title_start = x + w + 14;
             }
-            Control::Exit => image.text(font, "×", (x + 7, 31, x + w), 19.0, MUTED),
+            Control::Power if !drew_power && w == 30 => {
+                drew_power = true;
+                let (cx, cy) = (x + 8, y + 10);
+                image.rounded((cx, cy, 14, 14), 7, MUTED);
+                image.rounded((cx + 2, cy + 2, 10, 10), 5, PANEL);
+                image.rect((cx + 5, cy - 2, 4, 7), PANEL);
+                image.rect((cx + 6, cy - 2, 2, 8), MUTED);
+            }
+            Control::Power => {
+                if let Some(battery) = state.battery {
+                    draw_battery(&mut image, font, x, y, battery);
+                }
+            }
+            Control::Clock => {
+                let color = if state.dnd { MUTED } else { INK };
+                image.text(font, &state.clock, (x + 6, 30, x + w - 10), 13.0, color);
+                if state.unread > 0 {
+                    image.rounded((x + w - 8, y + 7, 6, 6), 3, ACCENT);
+                }
+                if state.night_light {
+                    image.rounded((x + w - 8, y + 21, 6, 6), 3, 0xf0c27a);
+                }
+            }
+            Control::KeyboardLayout => {
+                if let Some(layout) = &state.keyboard_layout {
+                    image.rounded((x, y + 6, w, h - 12), 6, BUTTON);
+                    image.text(font, layout, (x + 7, 29, x + w - 3), 12.0, INK);
+                }
+            }
+            Control::Tray(index) => {
+                let Some(item) = tray.get(index) else {
+                    continue;
+                };
+                if let Some(icon) = &item.icon {
+                    image.blit(icon, (x + 4, y + 8));
+                } else {
+                    image.rounded((x + 4, y + 8, 18, 18), 5, BUTTON);
+                    let initial: String = item.title.chars().take(1).collect();
+                    image.text(
+                        font,
+                        &initial.to_uppercase(),
+                        (x + 8, 30, x + 22),
+                        12.0,
+                        INK,
+                    );
+                }
+            }
             Control::Quick(kind) => draw_indicator(&mut image, font, x, y, kind, status),
             _ => {}
         }
     }
-    let title = error.or(notice).unwrap_or(&state.title);
+    image
+}
+
+fn draw_battery(image: &mut paint::Canvas, font: &paint::Fonts, x: i32, y: i32, battery: Battery) {
+    let (bx, by) = (x + 4, y + 12);
+    let low = battery.percent <= 15 && !battery.charging;
+    let color = if low {
+        WARNING
+    } else if battery.charging {
+        ACCENT
+    } else {
+        INK
+    };
+    image.rounded((bx, by, 22, 12), 3, MUTED);
+    image.rounded((bx + 1, by + 1, 20, 10), 2, PANEL);
+    image.rect((bx + 22, by + 4, 2, 4), MUTED);
+    let fill = 18 * i32::from(battery.percent.min(100)) / 100;
+    image.rect((bx + 2, by + 2, fill.max(1), 8), color);
     image.text(
         font,
-        title,
-        (
-            title_start,
-            30,
-            width
-                - if width >= QUICK_MIN_WIDTH {
-                    QUICK_WIDTH + 49
-                } else {
-                    50
-                },
-        ),
-        13.0,
-        if error.is_some() {
-            0xffb5a7
-        } else if notice.is_some() {
-            ACCENT
-        } else {
-            MUTED
-        },
+        &format!("{}%", battery.percent),
+        (bx + 27, 29, x + 58),
+        11.0,
+        color,
     );
-    image
 }
 
 fn draw_indicator(
@@ -1138,151 +2051,256 @@ fn volume_at(width: i32, x: i32) -> u8 {
     ((x - left).clamp(0, track) * 100 / track) as u8
 }
 
-fn draw_popup(
-    font: &paint::Fonts,
-    apps: &[apps::App],
-    popup: &Popup,
-    quick: &Quick,
-) -> paint::Canvas {
-    let (width, height) = popup.size;
-    let mut image = paint::Canvas::new(width, height, 2, MENU);
-    image.rect((0, 0, width, 2), ACCENT);
-    if popup.kind == MenuKind::Exit {
-        image.text(
-            font,
-            tr("End this session?", "セッションを終了しますか？"),
-            (16, 34, width - 16),
-            19.0,
-            INK,
-        );
-        image.text(
-            font,
+fn confirm_text(action: PowerAction) -> (&'static str, &'static str, &'static str) {
+    match action {
+        PowerAction::Logout => (
+            tr("Log out?", "ログアウトしますか？"),
             tr(
                 "Open applications will close.",
                 "開いているアプリが閉じます。",
             ),
-            (16, 66, width - 16),
-            14.0,
-            MUTED,
-        );
-    } else if let MenuKind::Quick(kind) = popup.kind {
-        image.text(font, kind.title(), (16, 32, width - 52), 19.0, INK);
-        image.text(font, quick.message(kind), (16, 58, width - 16), 13.0, MUTED);
-    } else if let MenuKind::Session(project) = popup.kind {
-        image.text(
-            font,
-            &format!("{} {}", tr("Project", "プロジェクト"), project + 1),
-            (16, 32, width - 52),
-            19.0,
-            INK,
-        );
-    } else {
-        image.text(
-            font,
-            tr("Applications", "アプリケーション"),
-            (14, 31, width - 52),
-            18.0,
-            INK,
-        );
-        image.rounded((10, 42, width - 20, 28), 6, PANEL);
-        let (text, color) = if popup.query.is_empty() {
-            (tr("Search apps", "アプリを検索"), MUTED)
-        } else {
-            (popup.query.as_str(), INK)
-        };
-        image.text(font, text, (19, 61, width - 16), 14.0, color);
-        if popup.results.is_empty() {
-            image.text(
-                font,
-                tr("No matching applications", "一致するアプリがありません"),
-                (17, 105, width - 14),
-                14.0,
-                MUTED,
-            );
-        }
+            tr("Log out", "ログアウト"),
+        ),
+        PowerAction::Reboot => (
+            tr("Restart the computer?", "再起動しますか？"),
+            tr(
+                "Save your work first.",
+                "作業を保存してから実行してください。",
+            ),
+            tr("Restart", "再起動"),
+        ),
+        PowerAction::PowerOff => (
+            tr("Shut down the computer?", "シャットダウンしますか？"),
+            tr(
+                "Save your work first.",
+                "作業を保存してから実行してください。",
+            ),
+            tr("Shut down", "シャットダウン"),
+        ),
+        _ => (tr("Continue?", "実行しますか？"), "", tr("OK", "実行")),
     }
-    for ((x, y, w, h), control) in popup.controls(quick) {
-        let selected = matches!(control, Control::Launch(index) if popup.results.get(popup.selected) == Some(&index));
-        let (text, background) = match control {
-            Control::SessionCommand(_, action) => {
-                let (index, (_, text)) = SESSION_ACTIONS
-                    .iter()
-                    .enumerate()
-                    .find(|(_, (known, _))| action == *known)
-                    .unwrap();
-                (
-                    tr(text.0, text.1),
-                    if popup.selected == index {
-                        0x345664
+}
+
+fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Canvas {
+    let (width, height) = popup.size;
+    let mut image = paint::Canvas::new(width, height, 2, MENU);
+    image.rect((0, 0, width, 2), ACCENT);
+    if let MenuKind::Confirm(action) = popup.kind {
+        let (title, detail, confirm) = confirm_text(action);
+        image.text(font, title, (16, 34, width - 16), 19.0, INK);
+        image.text(font, detail, (16, 66, width - 16), 14.0, MUTED);
+        for (rect, control) in popup.controls(sources) {
+            let (text, background) = match control {
+                Control::Cancel => (
+                    tr("Cancel", "キャンセル"),
+                    if popup.selected == 0 {
+                        SELECTED
                     } else {
                         BUTTON
                     },
+                ),
+                _ => (
+                    confirm,
+                    if popup.selected == 1 {
+                        DANGER_SELECTED
+                    } else {
+                        DANGER
+                    },
+                ),
+            };
+            image.rounded(rect, 6, background);
+            image.text(
+                font,
+                text,
+                (rect.0 + 9, rect.1 + 22, rect.0 + rect.2 - 4),
+                14.0,
+                INK,
+            );
+        }
+        return image;
+    }
+    let title_end = width - 52;
+    match &popup.kind {
+        MenuKind::Apps => {
+            image.text(
+                font,
+                tr("Applications", "アプリケーション"),
+                (14, 31, title_end),
+                18.0,
+                INK,
+            );
+            image.rounded((10, 42, width - 20, 28), 6, PANEL);
+            let (text, color) = if popup.query.is_empty() {
+                (tr("Search apps", "アプリを検索"), MUTED)
+            } else {
+                (popup.query.as_str(), INK)
+            };
+            image.text(font, text, (19, 61, width - 16), 14.0, color);
+            if popup.results.is_empty() {
+                image.text(
+                    font,
+                    tr("No matching applications", "一致するアプリがありません"),
+                    (17, 105, width - 14),
+                    14.0,
+                    MUTED,
+                );
+            }
+        }
+        MenuKind::Quick(kind) => {
+            image.text(font, kind.title(), (16, 32, title_end), 19.0, INK);
+            if let Some(quick) = sources.quick {
+                image.text(
+                    font,
+                    quick.message(*kind),
+                    (16, 58, width - 16),
+                    13.0,
+                    MUTED,
+                );
+            }
+        }
+        MenuKind::Session(project) => {
+            image.text(
+                font,
+                &format!("{} {}", tr("Project", "プロジェクト"), project + 1),
+                (16, 32, title_end),
+                19.0,
+                INK,
+            );
+        }
+        MenuKind::Power => {
+            image.text(font, tr("Power", "電源"), (16, 32, title_end), 19.0, INK);
+        }
+        MenuKind::Clipboard => {
+            image.text(
+                font,
+                tr("Clipboard history", "クリップボードの履歴"),
+                (16, 32, title_end),
+                19.0,
+                INK,
+            );
+            let hint = if sources.clipboard.is_empty() {
+                tr(
+                    "Copied text appears here",
+                    "コピーしたテキストがここに表示されます",
                 )
+            } else {
+                tr(
+                    "Choose an entry to copy it again",
+                    "選ぶと再びコピーされます",
+                )
+            };
+            image.text(font, hint, (16, 58, width - 16), 13.0, MUTED);
+        }
+        MenuKind::Notifications => {
+            image.text(
+                font,
+                &LocalTime::now().date(),
+                (16, 32, title_end),
+                19.0,
+                INK,
+            );
+            let count = sources.notifications.history_len();
+            let text = if count == 0 {
+                tr("No notifications", "通知はありません").to_owned()
+            } else if crate::locale::japanese() {
+                format!("通知 {count} 件")
+            } else {
+                format!("{count} notifications")
+            };
+            image.text(font, &text, (16, 58, width - 16), 13.0, MUTED);
+        }
+        MenuKind::TrayMenu(_) => {
+            let title = if sources.tray_menu.is_some() {
+                tr("Menu", "メニュー")
+            } else {
+                tr("Loading…", "読み込み中…")
+            };
+            image.text(font, title, (16, 32, title_end), 19.0, INK);
+        }
+        MenuKind::Confirm(_) => {}
+    }
+    let rows = popup.rows(sources);
+    let (first, visible) = popup.page(rows.len());
+    let header = popup.header();
+    for (slot, index) in (first..(first + visible).min(rows.len())).enumerate() {
+        let row = &rows[index];
+        let (x, y, w, h) = (10, header + slot as i32 * ROW, width - 20, ROW - 2);
+        let selected = popup.selected == index;
+        match row.style {
+            RowStyle::Separator => {
+                image.rect((x + 6, y + h / 2, w - 12, 1), EDGE);
+                continue;
             }
-            Control::Setting(ref operation) => {
-                let MenuKind::Quick(kind) = popup.kind else {
-                    continue;
-                };
-                let Some((label, _)) = quick
-                    .entries(kind)
-                    .iter()
-                    .find(|(_, item)| item == operation)
-                else {
-                    continue;
-                };
-                let selected = quick
-                    .entries(kind)
-                    .get(popup.selected)
-                    .is_some_and(|(_, item)| item == operation);
-                let background = if selected { 0x345664 } else { BUTTON };
-                if *operation == Operation::VolumeSlider {
-                    let volume = popup
-                        .volume_preview
-                        .or_else(|| quick.status.audio.map(|(value, _)| value))
-                        .unwrap_or(0);
-                    let (left, track) = volume_track(width);
-                    let filled = track * i32::from(volume.min(100)) / 100;
-                    image.rounded((x, y, w, h), 6, background);
-                    image.rounded((left, y + 14, track, 4), 2, EDGE);
-                    image.rounded((left, y + 14, filled, 4), 2, ACCENT);
-                    image.rounded((left + filled - 5, y + 11, 10, 10), 5, ACCENT);
-                    image.text(
-                        font,
-                        &format!("{volume}%"),
-                        (left + track + 12, y + 21, x + w - 4),
-                        13.0,
-                        INK,
-                    );
-                    continue;
-                }
-                (label.as_str(), background)
+            RowStyle::Slider => {
+                let volume = popup
+                    .volume_preview
+                    .or_else(|| {
+                        sources
+                            .quick
+                            .and_then(|quick| quick.status.audio)
+                            .map(|(value, _)| value)
+                    })
+                    .unwrap_or(0);
+                let (left, track) = volume_track(width);
+                let filled = track * i32::from(volume.min(100)) / 100;
+                image.rounded((x, y, w, h), 6, if selected { SELECTED } else { BUTTON });
+                image.rounded((left, y + 14, track, 4), 2, EDGE);
+                image.rounded((left, y + 14, filled, 4), 2, ACCENT);
+                image.rounded((left + filled - 5, y + 11, 10, 10), 5, ACCENT);
+                image.text(
+                    font,
+                    &format!("{volume}%"),
+                    (left + track + 12, y + 21, x + w - 4),
+                    13.0,
+                    INK,
+                );
+                continue;
             }
-            Control::Launch(index) => (
-                apps[index].name.as_str(),
-                if selected { 0x345664 } else { BUTTON },
-            ),
-            Control::Cancel if popup.kind == MenuKind::Exit => (
-                tr("Cancel", "キャンセル"),
-                if popup.selected == 0 {
-                    0x345664
-                } else {
-                    BUTTON
-                },
-            ),
-            Control::Cancel => ("×", BUTTON),
-            Control::ConfirmExit => (
-                tr("End session", "終了する"),
-                if popup.selected == 1 {
-                    0x995562
-                } else {
-                    0x79414b
-                },
-            ),
-            Control::Previous => (tr("Previous", "前へ"), BUTTON),
-            Control::Next => (tr("Next", "次へ"), BUTTON),
-            _ => continue,
+            _ => {}
+        }
+        let background = match (&row.style, selected) {
+            (RowStyle::Danger, true) => DANGER_SELECTED,
+            (RowStyle::Danger, false) => DANGER,
+            (_, true) => SELECTED,
+            _ => BUTTON,
         };
         image.rounded((x, y, w, h), 6, background);
+        let color = match row.style {
+            RowStyle::Disabled => MUTED,
+            _ => INK,
+        };
+        let mut text_end = x + w - 6;
+        if let RowStyle::Toggle(on) = row.style {
+            let (tx, ty) = (x + w - 44, y + 8);
+            image.rounded((tx, ty, 34, 16), 8, if on { ACCENT } else { EDGE });
+            image.rounded(
+                (if on { tx + 19 } else { tx + 3 }, ty + 3, 10, 10),
+                5,
+                if on { PANEL } else { MUTED },
+            );
+            text_end = tx - 8;
+        }
+        if let Some(detail) = &row.detail {
+            let detail_width = paint::measure(font, detail, 11.0) as i32;
+            image.text(
+                font,
+                detail,
+                (x + w - detail_width - 10, y + 20, x + w),
+                11.0,
+                MUTED,
+            );
+            text_end = x + w - detail_width - 16;
+        }
+        image.text(font, &row.label, (x + 9, y + 21, text_end), 14.0, color);
+    }
+    for ((x, y, w, h), control) in popup.controls(sources) {
+        let text = match control {
+            Control::Cancel => "×",
+            Control::Previous => tr("Previous", "前へ"),
+            Control::Next => tr("Next", "次へ"),
+            _ => continue,
+        };
+        image.rounded((x, y, w, h), 6, BUTTON);
         image.text(font, text, (x + 9, y + 20, x + w - 4), 14.0, INK);
     }
     image
@@ -1326,6 +2344,7 @@ impl Dispatch<wl_seat::WlSeat, ObjectId> for Wm {
         } else {
             input.release_keyboard();
         }
+        wm.seats_changed();
     }
 }
 
@@ -1387,11 +2406,11 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 button,
                 state: WEnum::Value(state),
                 ..
-            } if matches!(button, 0x110 | 0x111) => {
+            } if matches!(button, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) => {
                 let pressed = input.pressed.take();
                 let location = input.location;
                 let surface = input.surface.clone();
-                if button == 0x110
+                if button == BTN_LEFT
                     && state == wl_pointer::ButtonState::Released
                     && pressed == Some(Control::Setting(Operation::VolumeSlider))
                 {
@@ -1412,14 +2431,49 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                     }
                     return;
                 }
+                let outputs: Vec<(ObjectId, Point)> = wm
+                    .outputs
+                    .iter()
+                    .map(|(id, output)| (id.clone(), output.position))
+                    .collect();
+                let origin = surface
+                    .as_ref()
+                    .map_or((0, 0), |surface| wm.desktop.panel_origin(surface, &outputs));
+                let global = (origin.0 + location.0, origin.1 + location.1);
+                let tray_key = |index: usize| {
+                    visible_tray(&wm.desktop.tray)
+                        .nth(index)
+                        .map(|item| item.key.clone())
+                };
                 let target = surface
                     .and_then(|surface| wm.desktop.hit(&surface, location))
-                    .and_then(|(control, output)| match (button, control) {
-                        (0x111, Control::Project(project)) => {
-                            Some((Control::SessionMenu(project), output))
-                        }
-                        (0x110, control) => Some((control, output)),
-                        _ => None,
+                    .and_then(|(control, output)| {
+                        let mapped = match (button, control) {
+                            (BTN_RIGHT, Control::Project(project)) => Control::SessionMenu(project),
+                            (BTN_RIGHT, Control::Tray(index)) => Control::TrayMenu {
+                                key: tray_key(index)?,
+                            },
+                            (BTN_MIDDLE, Control::Tray(index)) => Control::TraySecondary {
+                                key: tray_key(index)?,
+                                x: global.0,
+                                y: global.1,
+                            },
+                            (BTN_MIDDLE, Control::Task(task)) => Control::TaskClose(task),
+                            (BTN_MIDDLE, Control::NotificationAction(id, _)) => {
+                                Control::NotificationClose(id)
+                            }
+                            (BTN_LEFT, Control::Tray(index)) => Control::TrayActivate {
+                                key: tray_key(index)?,
+                                x: global.0,
+                                y: global.1,
+                            },
+                            (BTN_LEFT, control) => control,
+                            (BTN_RIGHT, Control::NotificationAction(id, _)) => {
+                                Control::NotificationClose(id)
+                            }
+                            _ => return None,
+                        };
+                        Some((mapped, output))
                     });
                 if let Some((control, output)) = target {
                     if state == wl_pointer::ButtonState::Pressed {
@@ -1434,11 +2488,23 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 value,
                 ..
             } => {
-                if let Some(popup) = wm.desktop.popup.as_mut().filter(|popup| {
-                    popup.kind != MenuKind::Exit
+                let on_popup = wm.desktop.popup.as_ref().is_some_and(|popup| {
+                    !matches!(popup.kind, MenuKind::Confirm(_))
                         && input.surface.as_ref() == Some(&popup.layer.surface.id())
-                }) {
-                    popup.advance(if value > 0.0 { 1 } else { -1 }, &wm.desktop.quick);
+                });
+                if on_popup {
+                    let sources = Sources {
+                        apps: &wm.desktop.apps,
+                        quick: Some(&wm.desktop.quick),
+                        notifications: &wm.desktop.notifications,
+                        clipboard: &wm.desktop.clipboard_view,
+                        tray_menu: wm.desktop.tray_menu.as_ref(),
+                        can_hibernate: wm.desktop.can_hibernate,
+                        night_light: wm.desktop.night_light,
+                    };
+                    if let Some(popup) = wm.desktop.popup.as_mut() {
+                        popup.advance(if value > 0.0 { 1 } else { -1 }, &sources);
+                    }
                     wm.desktop.manager.manage_dirty();
                 } else {
                     input.project_scroll.distance += value;
@@ -1461,11 +2527,17 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                     return;
                 }
                 let can_exit = wm.desktop.manager.version() >= 4;
-                let over_projects = wm.desktop.screens.values().any(|screen| {
+                let tray = visible_tray(&wm.desktop.tray).count();
+                let over = wm.desktop.screens.values().any(|screen| {
                     input.surface.as_ref() == Some(&screen.panel.surface.id())
-                        && over_projects(screen.size.0, can_exit, input.location.0)
+                        && screen.drawn.as_ref().is_some_and(|drawn| {
+                            over_projects(
+                                &panel_buttons(screen.size.0, can_exit, &drawn.state, tray),
+                                input.location.0,
+                            )
+                        })
                 });
-                let steps = input.project_scroll.frame(over_projects);
+                let steps = input.project_scroll.frame(over);
                 if steps != 0 {
                     wm.pending_actions
                         .push((id.clone(), Action::StepProject(steps)));
@@ -1549,7 +2621,7 @@ wayland_client::delegate_noop!(Wm: ignore wp_cursor_shape_device_v1::WpCursorSha
 
 #[cfg(test)]
 mod tests {
-    use super::ProjectScroll;
+    use super::*;
 
     #[test]
     fn wheel_distance_and_detents_in_the_same_frame_count_once() {
@@ -1584,5 +2656,256 @@ mod tests {
         assert_eq!(scroll.frame(true), 0);
         scroll.distance = 6.0;
         assert_eq!(scroll.frame(true), 0);
+    }
+
+    fn state(tasks: usize, battery: bool) -> PanelState {
+        PanelState {
+            active: 0,
+            occupied: [false; PROJECT_COUNT],
+            urgent: [false; PROJECT_COUNT],
+            layout: LayoutKind::Grid,
+            tasks: (0..tasks)
+                .map(|index| Task {
+                    id: ObjectId::null(),
+                    label: format!("task {index}"),
+                    focused: index == 0,
+                })
+                .collect(),
+            clock: "12:00".into(),
+            battery: battery.then_some(Battery {
+                percent: 50,
+                charging: false,
+                full: false,
+            }),
+            keyboard_layout: None,
+            unread: 0,
+            dnd: false,
+            night_light: false,
+        }
+    }
+
+    #[test]
+    fn panel_buttons_never_overlap() {
+        for width in [120, 300, 520, 800, 1280, 3840] {
+            for tasks in [0, 1, 5, 30] {
+                let buttons = panel_buttons(width, true, &state(tasks, true), 3);
+                for (index, ((x, y, w, h), control)) in buttons.iter().enumerate() {
+                    assert!(*x >= 0 && x + w <= width, "{width} {control:?}");
+                    for ((ox, oy, ow, oh), other) in &buttons[..index] {
+                        let apart = x + w <= *ox || ox + ow <= *x || y + h <= *oy || oy + oh <= *y;
+                        assert!(apart, "{width}/{tasks}: {control:?} overlaps {other:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Renders the panel, popups and notifications to PNG files for visual review:
+/// `KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored`
+#[cfg(test)]
+mod previews {
+    use super::*;
+
+    fn save(canvas: &paint::Canvas, path: &std::path::Path) {
+        let file = File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, canvas.width as u32, canvas.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        let rgba: Vec<u8> = canvas
+            .pixels
+            .chunks_exact(4)
+            .flat_map(|p| {
+                let value = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
+                [(value >> 16) as u8, (value >> 8) as u8, value as u8, 255]
+            })
+            .collect();
+        writer.write_image_data(&rgba).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn render_previews() {
+        let Some(dir) = std::env::var_os("KAWARAWM_PREVIEW_DIR").map(PathBuf::from) else {
+            return;
+        };
+        std::fs::create_dir_all(&dir).unwrap();
+        let font = paint::load_font().unwrap();
+        let mut state = PanelState {
+            active: 1,
+            occupied: [true, true, false, true, false, false, false, false, false],
+            urgent: [false, false, false, true, false, false, false, false, false],
+            layout: LayoutKind::Master,
+            tasks: vec![
+                Task {
+                    id: ObjectId::null(),
+                    label: "README.md — Visual Studio Code".into(),
+                    focused: true,
+                },
+                Task {
+                    id: ObjectId::null(),
+                    label: "~ : foot".into(),
+                    focused: false,
+                },
+            ],
+            clock: LocalTime::now().panel(false),
+            battery: Some(Battery {
+                percent: 64,
+                charging: true,
+                full: false,
+            }),
+            keyboard_layout: Some("jp".into()),
+            unread: 2,
+            dnd: false,
+            night_light: true,
+        };
+        let status = Status {
+            wifi: Some(true),
+            wifi_connected: true,
+            bluetooth: Some(true),
+            bluetooth_connected: false,
+            audio: Some((45, false)),
+        };
+        let tray = vec![
+            tray::Item {
+                key: "a".into(),
+                title: "Network".into(),
+                icon: Some(Rgba {
+                    width: 36,
+                    height: 36,
+                    pixels: [140, 228, 213, 255].repeat(36 * 36),
+                }),
+                has_menu: true,
+                item_is_menu: false,
+                passive: false,
+            },
+            tray::Item {
+                key: "b".into(),
+                title: "Steam".into(),
+                icon: None,
+                has_menu: true,
+                item_is_menu: false,
+                passive: false,
+            },
+        ];
+        save(
+            &draw_panel(&font, 1600, true, &state, &status, &tray),
+            &dir.join("panel.png"),
+        );
+        state.tasks.clear();
+        save(
+            &draw_panel(&font, 900, true, &state, &status, &tray),
+            &dir.join("panel-narrow.png"),
+        );
+
+        let toast = Notification {
+            id: 1,
+            app_name: "Firefox".into(),
+            summary: "ダウンロードが完了しました".into(),
+            body: "kawara-wm-0.1.0.tar.gz (2.4 MB) を保存しました。クリックするとフォルダーを開きます。".into(),
+            actions: vec![("default".into(), "".into()), ("open".into(), "開く".into()), ("dismiss".into(), "閉じる".into())],
+            urgency: Urgency::Normal,
+            value: None,
+            desktop_entry: None,
+            transient: false,
+            timeout: None,
+            internal: false,
+        };
+        save(&draw_toast(&font, &toast), &dir.join("toast.png"));
+        let osd = Notification {
+            id: 2,
+            app_name: String::new(),
+            summary: "音量".into(),
+            body: String::new(),
+            actions: Vec::new(),
+            urgency: Urgency::Low,
+            value: Some(65),
+            desktop_entry: None,
+            transient: true,
+            timeout: None,
+            internal: true,
+        };
+        save(&draw_toast(&font, &osd), &dir.join("osd.png"));
+
+        let mut notifications = Notifications::default();
+        notifications.add(toast, Instant::now());
+        let clipboard = vec![
+            "cargo test -- --ignored".to_owned(),
+            "https://codeberg.org/river/river".to_owned(),
+            "日本語のテキストもコピーできます".to_owned(),
+        ];
+        let menu = (
+            "a".to_owned(),
+            vec![
+                tray::MenuItem {
+                    id: 1,
+                    label: "Wi-Fi を有効にする".into(),
+                    enabled: true,
+                    separator: false,
+                    depth: 0,
+                    toggle: Some(true),
+                },
+                tray::MenuItem {
+                    id: 2,
+                    label: String::new(),
+                    enabled: true,
+                    separator: true,
+                    depth: 0,
+                    toggle: None,
+                },
+                tray::MenuItem {
+                    id: 3,
+                    label: "接続を編集…".into(),
+                    enabled: true,
+                    separator: false,
+                    depth: 0,
+                    toggle: None,
+                },
+                tray::MenuItem {
+                    id: 4,
+                    label: "VPN".into(),
+                    enabled: false,
+                    separator: false,
+                    depth: 1,
+                    toggle: None,
+                },
+            ],
+        );
+        let kinds = [
+            (MenuKind::Power, "power.png", 280),
+            (MenuKind::Notifications, "notifications.png", 420),
+            (MenuKind::Clipboard, "clipboard.png", 420),
+            (MenuKind::TrayMenu("a".into()), "tray-menu.png", 420),
+            (MenuKind::Confirm(PowerAction::PowerOff), "confirm.png", 360),
+        ];
+        for (kind, name, width) in kinds {
+            let sources = Sources {
+                apps: &[],
+                quick: None,
+                notifications: &notifications,
+                clipboard: &clipboard,
+                tray_menu: Some(&menu),
+                can_hibernate: false,
+                night_light: Some(true),
+            };
+            let mut popup = Menu {
+                kind: kind.clone(),
+                anchor: 0,
+                query: String::new(),
+                results: Vec::new(),
+                selected: 1,
+                dirty: true,
+                size: (width, 0),
+                volume_preview: None,
+            };
+            let rows = popup.rows(&sources).len();
+            popup.size.1 = match kind {
+                MenuKind::Confirm(_) => 148,
+                _ => {
+                    popup.header() + rows.clamp(1, 9) as i32 * ROW + if rows > 9 { 48 } else { 14 }
+                }
+            };
+            save(&draw_popup(&font, &popup, &sources), &dir.join(name));
+        }
     }
 }

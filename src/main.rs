@@ -1,19 +1,43 @@
 mod apps;
+mod autostart;
+mod bus;
+mod clipboard;
+mod clock;
+mod config;
 mod desktop;
+mod events;
+mod gamma;
+mod idle;
+mod image;
+mod input;
 mod locale;
+mod log;
+mod media;
+mod notify;
 mod paint;
+mod power;
 mod protocol;
 mod quick;
+mod screenshot;
 mod session;
+mod state;
 mod tiling;
 mod transition;
+mod tray;
 
-use desktop::{Control, Desktop, PanelState, PANEL_HEIGHT};
+use config::{Chord, Config};
+use desktop::{Control, Desktop, PanelState, Task, Wallpaper, PANEL_HEIGHT};
+use events::{Event, Events, OsdKind};
 use session::{Pending, Placement, Restore, Session};
-use tiling::{tiles, work_area, Tile};
+use tiling::{tiles, LayoutKind, Tile};
 use transition::{step_project, Direction, Frame, Transition};
 
 use protocol::{
+    layer_shell::{
+        river_layer_shell_output_v1::{self, RiverLayerShellOutputV1},
+        river_layer_shell_seat_v1::{self, RiverLayerShellSeatV1},
+        river_layer_shell_v1::RiverLayerShellV1,
+    },
     window_management::{
         river_node_v1::RiverNodeV1,
         river_output_v1::{self, RiverOutputV1},
@@ -28,15 +52,18 @@ use protocol::{
     },
 };
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    env,
     error::Error,
-    io,
+    fs, io,
+    path::PathBuf,
+    sync::mpsc::Receiver,
     time::{Duration, Instant},
 };
 use wayland_client::{
     backend::{ObjectId, WaylandError},
-    globals::registry_queue_init,
-    protocol::{wl_output, wl_registry},
+    globals::{registry_queue_init, GlobalList},
+    protocol::{wl_callback, wl_output, wl_registry},
     Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
 };
 
@@ -46,6 +73,46 @@ const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const PROJECT_COUNT: usize = 9;
 const VISIBLE_MARGIN: i32 = 32;
+const OSD_BASE_ID: u32 = 0x7fff_fff0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dir {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenshotKind {
+    Output,
+    Area,
+    Window,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAction {
+    Lock,
+    Logout,
+    Suspend,
+    Hibernate,
+    Reboot,
+    PowerOff,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    MicMute,
+    BrightnessUp,
+    BrightnessDown,
+    PlayPause,
+    Next,
+    Previous,
+    Stop,
+}
 
 struct Window {
     handle: RiverWindowV1,
@@ -53,6 +120,7 @@ struct Window {
     parent: Option<ObjectId>,
     app_id: Option<String>,
     title: String,
+    identifier: Option<String>,
     order: u64,
     slot: Option<usize>,
     dimensions: Point,
@@ -60,6 +128,7 @@ struct Window {
     limits: SizeLimits,
     maximized: bool,
     fullscreen: bool,
+    floating: bool,
     arrangement: Arrangement,
     rendered_clip: Clip,
     focused_border: bool,
@@ -88,7 +157,7 @@ impl Window {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Debug)]
 enum Arrangement {
     Floating,
     Tiled(Tile),
@@ -125,9 +194,11 @@ enum WindowRequest {
 struct Output {
     handle: RiverOutputV1,
     wl_output: Option<wl_output::WlOutput>,
+    layer: Option<RiverLayerShellOutputV1>,
     name: Option<String>,
     position: Point,
     dimensions: Point,
+    non_exclusive: Option<Tile>,
 }
 
 impl Output {
@@ -151,6 +222,28 @@ impl Output {
             self.position.0.saturating_add(x),
             self.position.1.saturating_add(y),
         )
+    }
+
+    /// The area below the panel and outside layer-shell exclusive zones, in output coordinates.
+    fn work_area(&self) -> Tile {
+        let width = self.dimensions.0.max(1);
+        let height = self.dimensions.1.max(1);
+        let top = PANEL_HEIGHT.min(height - 1);
+        let base = Tile {
+            offset: (0, top),
+            size: (width, height - top),
+        };
+        self.non_exclusive
+            .and_then(|area| {
+                base.intersect(Tile {
+                    offset: (
+                        area.offset.0 - self.position.0,
+                        area.offset.1 - self.position.1,
+                    ),
+                    size: area.size,
+                })
+            })
+            .unwrap_or(base)
     }
 }
 
@@ -204,6 +297,7 @@ impl Resize {
         );
         if next != self.last_size {
             window.handle.propose_dimensions(next.0, next.1);
+            window.floating_dimensions = next;
             self.last_size = next;
             window.offset = (
                 if self.edges.contains(Edges::Left) {
@@ -221,6 +315,13 @@ impl Resize {
     }
 }
 
+struct PendingDrag {
+    window: ObjectId,
+    edges: Option<Edges>,
+    /// Super+drag on a tiled window floats it; client-initiated moves do not.
+    float_tiled: bool,
+}
+
 #[derive(Default)]
 struct Seat {
     hovered: Option<ObjectId>,
@@ -228,11 +329,14 @@ struct Seat {
     focused: Option<ObjectId>,
     shell_focused: Option<ObjectId>,
     last_focus: [Option<ObjectId>; PROJECT_COUNT],
-    pending_drag: Option<(ObjectId, Option<Edges>)>,
+    pending_drag: Option<PendingDrag>,
     drag: Option<Drag>,
     released_drag: bool,
     pointer_bindings: Vec<RiverPointerBindingV1>,
     key_bindings: Vec<RiverXkbBindingV1>,
+    layer: Option<RiverLayerShellSeatV1>,
+    layer_focus: bool,
+    cursor_set: bool,
 }
 
 enum PointerAction {
@@ -241,14 +345,14 @@ enum PointerAction {
     Resize,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SessionAction {
     Save,
     Restore,
     Close,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Action {
     Focus(ObjectId),
     Close(ObjectId),
@@ -260,13 +364,43 @@ enum Action {
     CycleWindow,
     ToggleMaximize,
     ToggleFullscreen,
+    ToggleFloating,
     ProjectSession(SessionAction),
     Desktop(Control, Option<ObjectId>),
+    Spawn(String),
+    FocusDir(Dir),
+    SwapDir(Dir),
+    Promote,
+    NextLayout,
+    SetLayout(LayoutKind),
+    MasterRatio(i32),
+    Power(PowerAction),
+    Screenshot(ScreenshotKind),
+    Media(MediaKey),
+    NightLight,
+    KeyboardLayout,
+    DismissNotifications,
+    ReloadConfig,
 }
 
 struct Wm {
+    manager: RiverWindowManagerV1,
     keyboard: RiverXkbBindingsV1,
+    qh: QueueHandle<Wm>,
     desktop: Desktop,
+    config: Config,
+    bindings: BTreeMap<Chord, Action>,
+    rebind: bool,
+    border: (u32, u32, u32, i32),
+    events: Events,
+    event_queue: Receiver<Event>,
+    session_bus: Option<bus::Session>,
+    system_bus: Option<bus::System>,
+    idle: idle::Idle,
+    night_light: gamma::NightLight,
+    clipboard: clipboard::Clipboard,
+    input: input::Input,
+    layer_shell: Option<RiverLayerShellV1>,
     launch_focus: Option<(ObjectId, Instant)>,
     windows: HashMap<ObjectId, Window>,
     outputs: Vec<(ObjectId, Output)>,
@@ -279,40 +413,36 @@ struct Wm {
     stack: Vec<ObjectId>,
     restack: bool,
     active_project: usize,
+    layouts: [(LayoutKind, f32); PROJECT_COUNT],
+    urgent: [bool; PROJECT_COUNT],
     restore: Option<Restore>,
     animations: bool,
     transition: Option<Transition>,
     transition_front: Option<usize>,
     next_frame: Option<Instant>,
     timer_requested: bool,
+    clock: String,
+    clock_deadline: Instant,
+    battery: Option<power::Battery>,
+    battery_deadline: Instant,
+    dbus_inhibited: bool,
+    locked: bool,
+    sleep_release: Option<Instant>,
+    applied_outputs: HashSet<String>,
+    saved_state: Option<state::RuntimeState>,
+    written_state: String,
+    internal_actions: HashMap<u32, PathBuf>,
     finished: bool,
 }
 
 impl Wm {
-    fn new(keyboard: RiverXkbBindingsV1, desktop: Desktop, animations: bool) -> Self {
-        Self {
-            keyboard,
-            desktop,
-            launch_focus: None,
-            windows: HashMap::new(),
-            outputs: Vec::new(),
-            seats: HashMap::new(),
-            pending_windows: Vec::new(),
-            window_requests: Vec::new(),
-            next_window_order: 0,
-            pending_actions: Vec::new(),
-            new_seats: Vec::new(),
-            stack: Vec::new(),
-            restack: false,
-            active_project: 0,
-            restore: None,
-            animations,
-            transition: None,
-            transition_front: None,
-            next_frame: None,
-            timer_requested: false,
-            finished: false,
-        }
+    fn request_manage(&self) {
+        self.manager.manage_dirty();
+    }
+
+    fn report_error(&mut self, message: String) {
+        self.desktop.error(io::Error::other(message));
+        self.request_manage();
     }
 
     fn family_root(&self, mut id: ObjectId) -> ObjectId {
@@ -344,6 +474,13 @@ impl Wm {
             .is_some_and(|window| window.project == self.active_project && window.output.is_some())
     }
 
+    fn output_named(&self, name: &str) -> Option<ObjectId> {
+        self.outputs
+            .iter()
+            .find(|(_, output)| output.name.as_deref() == Some(name))
+            .map(|(id, _)| id.clone())
+    }
+
     fn place_new_windows(&mut self) {
         if self.pending_windows.is_empty() {
             return;
@@ -365,10 +502,82 @@ impl Wm {
                 continue;
             }
             let root = self.family_root(id.clone());
-            let output = self.windows[&root]
+            let mut output = self.windows[&root]
                 .output
                 .clone()
                 .or_else(|| preferred_output.clone());
+            let mut fullscreen = false;
+            let mut rule_focus = true;
+            if root == id {
+                let saved = self.windows[&id].identifier.clone().and_then(|identifier| {
+                    self.saved_state
+                        .as_mut()
+                        .and_then(|state| state.windows.remove(&identifier))
+                });
+                if let Some(saved) = saved {
+                    if let Some(named) = saved
+                        .output
+                        .as_deref()
+                        .and_then(|name| self.output_named(name))
+                    {
+                        output = Some(named);
+                    }
+                    let window = self.windows.get_mut(&id).unwrap();
+                    window.project = saved.project.min(PROJECT_COUNT - 1);
+                    window.slot = saved.slot;
+                    window.order = saved.order;
+                    window.floating = saved.floating;
+                    if saved.maximized {
+                        window.maximized = true;
+                        window.handle.inform_maximized();
+                    }
+                    if let Some(offset) = saved.offset {
+                        window.offset = offset;
+                        window.positioned = true;
+                    }
+                    if let Some(size) = saved.size {
+                        window.floating_dimensions = size;
+                    }
+                    rule_focus = false;
+                } else {
+                    let (app_id, title) = {
+                        let window = &self.windows[&id];
+                        (window.app_id.clone(), window.title.clone())
+                    };
+                    let rules: Vec<_> = self
+                        .config
+                        .rules
+                        .iter()
+                        .filter(|rule| rule.matches(app_id.as_deref(), &title))
+                        .cloned()
+                        .collect();
+                    for rule in rules {
+                        if let Some(named) = rule
+                            .output
+                            .as_deref()
+                            .and_then(|name| self.output_named(name))
+                        {
+                            output = Some(named);
+                        }
+                        let window = self.windows.get_mut(&id).unwrap();
+                        if let Some(project) = rule.project {
+                            window.project = project - 1;
+                            rule_focus = window.project == self.active_project;
+                        }
+                        if let Some(floating) = rule.floating {
+                            window.floating = floating;
+                        }
+                        if let Some([width, height]) = rule.size {
+                            window.floating_dimensions = (width.max(1), height.max(1));
+                        }
+                        if rule.maximized == Some(true) && !window.maximized {
+                            window.maximized = true;
+                            window.handle.inform_maximized();
+                        }
+                        fullscreen |= rule.fullscreen == Some(true);
+                    }
+                }
+            }
             let window = self.windows.get_mut(&id).unwrap();
             window.output = output;
             window.handle.use_csd();
@@ -378,7 +587,11 @@ impl Wm {
             if root != id || window.output.is_none() {
                 window.handle.propose_dimensions(0, 0);
             }
-            if root == id && self.is_visible(&id) {
+            if fullscreen {
+                self.window_requests
+                    .push((id.clone(), WindowRequest::Fullscreen(None)));
+            }
+            if root == id && rule_focus && self.is_visible(&id) {
                 if let Some((seat, started)) = self.launch_focus.take() {
                     if started.elapsed() < Duration::from_secs(8) && self.seats.contains_key(&seat)
                     {
@@ -496,8 +709,8 @@ impl Wm {
 
     fn switch_project_with_direction(&mut self, project: usize, direction: Direction) {
         self.desktop.close_menu();
+        self.urgent[project] = false;
         if project != self.active_project {
-            self.desktop.clear_notice();
             let from = self.active_project;
             let mut members = self.windows.values().filter(|window| {
                 (window.project == from || window.project == project) && window.output.is_some()
@@ -528,7 +741,10 @@ impl Wm {
     fn save_session(&self, seat: &ObjectId, project: usize) -> io::Result<usize> {
         let windows = self.project_windows(project);
         if windows.is_empty() {
-            return Err(io::Error::other("No windows to save in this project"));
+            return Err(io::Error::other(locale::text(
+                "No windows to save in this project",
+                "このプロジェクトに保存する窓がありません",
+            )));
         }
         let apps = apps::session_catalog();
         let focused = self.seats[seat].1.last_focus[project]
@@ -575,8 +791,9 @@ impl Wm {
             .as_ref()
             .is_some_and(|restore| restore.project == project || action == SessionAction::Restore)
         {
-            self.desktop
-                .notice("Session restore is already running".into());
+            self.desktop.notice(
+                locale::text("Session restore is already running", "復元を実行中です").into(),
+            );
             return;
         }
         let result = match action {
@@ -588,13 +805,26 @@ impl Wm {
                         for id in self.project_windows(project) {
                             self.windows[&id].handle.close();
                         }
-                        self.desktop.notice(format!(
-                            "Project {} saved · asked {count} app windows to close",
-                            project + 1
-                        ));
+                        self.desktop.notice(if locale::japanese() {
+                            format!(
+                                "プロジェクト {} を保存し、{count} 個の窓に閉じるよう求めました",
+                                project + 1
+                            )
+                        } else {
+                            format!(
+                                "Project {} saved · asked {count} app windows to close",
+                                project + 1
+                            )
+                        });
                     } else {
-                        self.desktop
-                            .notice(format!("Project {} saved · {count} windows", project + 1));
+                        self.desktop.notice(if locale::japanese() {
+                            format!(
+                                "プロジェクト {} を保存しました（窓 {count} 個）",
+                                project + 1
+                            )
+                        } else {
+                            format!("Project {} saved · {count} windows", project + 1)
+                        });
                     }
                 })
             }
@@ -609,7 +839,11 @@ impl Wm {
             if error.kind() == io::ErrorKind::NotFound {
                 io::Error::new(
                     error.kind(),
-                    format!("No saved session for project {}", project + 1),
+                    if locale::japanese() {
+                        format!("プロジェクト {} の保存データがありません", project + 1)
+                    } else {
+                        format!("No saved session for project {}", project + 1)
+                    },
                 )
             } else {
                 error
@@ -653,8 +887,11 @@ impl Wm {
             pending: None,
             skipped: 0,
         });
-        self.desktop
-            .notice(format!("Restoring project {}…", project + 1));
+        self.desktop.notice(if locale::japanese() {
+            format!("プロジェクト {} を復元しています…", project + 1)
+        } else {
+            format!("Restoring project {}…", project + 1)
+        });
         Ok(())
     }
 
@@ -753,7 +990,7 @@ impl Wm {
                 return;
             } else {
                 restore.skipped += 1;
-                eprintln!(
+                log!(
                     "project {}: no window appeared for {:?}",
                     restore.project + 1,
                     placement.app_id
@@ -776,7 +1013,7 @@ impl Wm {
                 }
                 Err(error) => {
                     restore.skipped += 1;
-                    eprintln!(
+                    log!(
                         "project {}: {:?}: {error}",
                         restore.project + 1,
                         placement.app_id
@@ -785,14 +1022,17 @@ impl Wm {
             }
         }
         let count = restore.session.windows.len() - restore.skipped;
-        let message = if restore.skipped == 0 {
-            format!("Project {} restored · {count} windows", restore.project + 1)
-        } else {
-            format!(
-                "Project {} restored · {count} windows, {} unavailable",
-                restore.project + 1,
-                restore.skipped
-            )
+        let message = match (restore.skipped, locale::japanese()) {
+            (0, true) => format!("プロジェクト {} を復元しました（窓 {count} 個）", restore.project + 1),
+            (0, false) => format!("Project {} restored · {count} windows", restore.project + 1),
+            (skipped, true) => format!(
+                "プロジェクト {} を復元しました（窓 {count} 個、{skipped} 個は復元できませんでした）",
+                restore.project + 1
+            ),
+            (skipped, false) => format!(
+                "Project {} restored · {count} windows, {skipped} unavailable",
+                restore.project + 1
+            ),
         };
         self.desktop.notice(message);
     }
@@ -801,15 +1041,20 @@ impl Wm {
         if self.timer_requested {
             return None;
         }
-        self.next_frame
-            .into_iter()
-            .chain(
-                self.restore
-                    .as_ref()
-                    .and_then(|restore| restore.pending.as_ref())
-                    .map(|pending| pending.deadline),
-            )
-            .min()
+        [
+            self.next_frame,
+            self.restore
+                .as_ref()
+                .and_then(|restore| restore.pending.as_ref())
+                .map(|pending| pending.deadline),
+            Some(self.clock_deadline),
+            Some(self.battery_deadline),
+            self.desktop.notifications.next_deadline(),
+            self.sleep_release,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     fn preferred_output(&self, state: &Seat) -> Option<ObjectId> {
@@ -842,6 +1087,97 @@ impl Wm {
                 )
             })
             .map(|(id, _)| id.clone())
+    }
+
+    /// The window's rectangle in global coordinates, if it is on screen.
+    fn global_rect(&self, id: &ObjectId) -> Option<Tile> {
+        let window = self.windows.get(id)?;
+        let (_, output) = self
+            .outputs
+            .iter()
+            .find(|(known, _)| Some(known) == window.output.as_ref())?;
+        let (offset, size) = match window.arrangement {
+            Arrangement::Tiled(tile) | Arrangement::Maximized(tile) => (tile.offset, tile.size),
+            Arrangement::Fullscreen(_) => ((0, 0), output.dimensions),
+            Arrangement::Floating => (window.offset, window.dimensions),
+        };
+        Some(Tile {
+            offset: output.position_at(offset),
+            size: (size.0.max(1), size.1.max(1)),
+        })
+    }
+
+    fn focused_root(&self, seat: &ObjectId) -> Option<ObjectId> {
+        let focused = self.seats.get(seat)?.1.focused.clone()?;
+        self.is_visible(&focused).then(|| self.family_root(focused))
+    }
+
+    /// Visible top-level windows on the active project in layout order.
+    fn visible_roots(&self) -> Vec<ObjectId> {
+        self.project_windows(self.active_project)
+            .into_iter()
+            .filter(|id| self.is_visible(id))
+            .collect()
+    }
+
+    fn neighbor(&self, from: &ObjectId, direction: Dir, tiled_only: bool) -> Option<ObjectId> {
+        let roots = self.visible_roots();
+        if self.layouts[self.active_project].0 == LayoutKind::Monocle
+            && !self.windows[from].floating
+        {
+            // In monocle every window covers the same area; walk the order instead.
+            let same: Vec<_> = roots
+                .iter()
+                .filter(|id| {
+                    self.windows[*id].output == self.windows[from].output
+                        && !self.windows[*id].floating
+                })
+                .cloned()
+                .collect();
+            let index = same.iter().position(|id| id == from)?;
+            let next = match direction {
+                Dir::Left | Dir::Up => index.checked_sub(1)?,
+                Dir::Right | Dir::Down => index + 1,
+            };
+            if let Some(id) = same.get(next) {
+                return Some(id.clone());
+            }
+        }
+        let from_rect = self.global_rect(from)?;
+        let candidates: Vec<_> = roots
+            .iter()
+            .filter(|id| *id != from)
+            .filter(|id| {
+                !tiled_only || matches!(self.windows[*id].arrangement, Arrangement::Tiled(_))
+            })
+            .filter_map(|id| Some((id.clone(), self.global_rect(id)?)))
+            .collect();
+        tiling::neighbor(from_rect, &candidates, direction)
+    }
+
+    fn swap_windows(&mut self, a: &ObjectId, b: &ObjectId) {
+        let (a_order, a_slot, a_output) = {
+            let window = &self.windows[a];
+            (window.order, window.slot, window.output.clone())
+        };
+        let (b_order, b_slot, b_output) = {
+            let window = &self.windows[b];
+            (window.order, window.slot, window.output.clone())
+        };
+        if a_output != b_output {
+            for member in self.family(a) {
+                self.windows.get_mut(&member).unwrap().output = b_output.clone();
+            }
+            for member in self.family(b) {
+                self.windows.get_mut(&member).unwrap().output = a_output.clone();
+            }
+        }
+        let window = self.windows.get_mut(a).unwrap();
+        window.order = b_order;
+        window.slot = b_slot;
+        let window = self.windows.get_mut(b).unwrap();
+        window.order = a_order;
+        window.slot = a_slot;
     }
 
     fn handle_window_requests(&mut self) {
@@ -886,7 +1222,7 @@ impl Wm {
         let mut groups: HashMap<_, Vec<_>> = HashMap::new();
         for (id, window) in &self.windows {
             if let Some(output) = window.output.as_ref() {
-                if self.family_root(id.clone()) == *id {
+                if !window.floating && self.family_root(id.clone()) == *id {
                     groups
                         .entry((output, window.project))
                         .or_default()
@@ -895,15 +1231,16 @@ impl Wm {
             }
         }
         let mut layout = HashMap::new();
-        for ((output, _), mut group) in groups {
+        for ((output, project), mut group) in groups {
             let (_, output) = self.outputs.iter().find(|(id, _)| id == output).unwrap();
             group.sort_unstable_by_key(|(order, _)| *order);
-            layout.extend(
-                group
-                    .iter()
-                    .map(|(_, id)| id.clone())
-                    .zip(tiles(output.dimensions, group.len())),
-            );
+            let (kind, ratio) = self.layouts[project];
+            layout.extend(group.iter().map(|(_, id)| id.clone()).zip(tiles(
+                output.work_area(),
+                group.len(),
+                kind,
+                ratio,
+            )));
         }
 
         for (id, window) in &mut self.windows {
@@ -916,7 +1253,7 @@ impl Wm {
                     Arrangement::Fullscreen(id.clone())
                 }
                 Some((_, output)) if window.maximized => {
-                    Arrangement::Maximized(work_area(output.dimensions).inset((1, 1)))
+                    Arrangement::Maximized(output.work_area().inset((1, 1)))
                 }
                 _ => layout
                     .get(id)
@@ -925,6 +1262,14 @@ impl Wm {
             };
             if window.arrangement == arrangement {
                 continue;
+            }
+            if debug_enabled() {
+                log!(
+                    "arrange {:?} project {} -> {:?}",
+                    window.app_id.as_deref().unwrap_or("?"),
+                    window.project + 1,
+                    arrangement
+                );
             }
             if matches!(window.arrangement, Arrangement::Fullscreen(_))
                 && !matches!(arrangement, Arrangement::Fullscreen(_))
@@ -962,100 +1307,743 @@ impl Wm {
 
     fn apply_actions(&mut self, qh: &QueueHandle<Self>) {
         for (seat, action) in std::mem::take(&mut self.pending_actions) {
-            let Some((_, state)) = self.seats.get(&seat) else {
+            if !self.seats.contains_key(&seat) {
                 continue;
-            };
-            match action {
-                Action::Focus(id) if self.is_visible(&id) => {
-                    self.desktop.close_menu();
-                    self.desktop.clear_notice();
+            }
+            self.apply_action(&seat, action, qh);
+        }
+    }
+
+    fn apply_action(&mut self, seat: &ObjectId, action: Action, qh: &QueueHandle<Self>) {
+        let focused_visible = self.seats[seat]
+            .1
+            .focused
+            .clone()
+            .filter(|id| self.is_visible(id));
+        match action {
+            Action::Focus(id) if self.is_visible(&id) => {
+                self.desktop.close_menu();
+                self.raise(&id);
+                self.focus(seat, Some(id));
+            }
+            Action::Close(id) if self.is_visible(&id) => self.windows[&id].handle.close(),
+            Action::SwitchProject(project) | Action::Desktop(Control::Project(project), _) => {
+                self.switch_project(project);
+            }
+            Action::StepProject(steps) => {
+                let project = step_project(self.active_project, steps);
+                let direction = if steps > 0 {
+                    Direction::Forward
+                } else {
+                    Direction::Backward
+                };
+                self.switch_project_with_direction(project, direction);
+            }
+            Action::CycleWindow => {
+                let next = self.next_window(&self.seats[seat].1);
+                self.desktop.close_menu();
+                if let Some(id) = next {
                     self.raise(&id);
-                    self.focus(&seat, Some(id));
+                    self.focus(seat, Some(id));
                 }
-                Action::Close(id) if self.is_visible(&id) => self.windows[&id].handle.close(),
-                Action::SwitchProject(project) | Action::Desktop(Control::Project(project), _) => {
-                    self.switch_project(project);
-                }
-                Action::StepProject(steps) => {
-                    let project = step_project(self.active_project, steps);
-                    let direction = if steps > 0 {
-                        Direction::Forward
-                    } else {
-                        Direction::Backward
-                    };
-                    self.switch_project_with_direction(project, direction);
-                }
-                Action::CycleWindow | Action::Desktop(Control::Cycle, _) => {
-                    let next = self.next_window(state);
-                    self.desktop.close_menu();
-                    if let Some(id) = next {
-                        self.raise(&id);
-                        self.focus(&seat, Some(id));
-                    }
-                }
-                Action::ToggleMaximize | Action::ToggleFullscreen
-                    if !self.desktop.is_menu_open() =>
-                {
-                    if let Some(id) = state.focused.as_ref().filter(|id| self.is_visible(id)) {
-                        let window = &self.windows[id];
-                        let request = match action {
-                            Action::ToggleFullscreen if window.fullscreen => {
-                                WindowRequest::Unfullscreen
-                            }
-                            Action::ToggleFullscreen => WindowRequest::Fullscreen(None),
-                            _ => WindowRequest::Maximize(!window.maximized),
-                        };
-                        self.window_requests.push((id.clone(), request));
-                    }
-                }
-                Action::CloseFocused if !self.desktop.is_menu_open() => {
-                    if let Some(id) = state.focused.as_ref().filter(|id| self.is_visible(id)) {
-                        self.windows[id].handle.close();
-                    }
-                }
-                Action::ProjectSession(action) => {
-                    self.project_session(&seat, self.active_project, action);
-                }
-                Action::Desktop(Control::SessionCommand(project, action), _) => {
-                    self.project_session(&seat, project, action);
-                }
-                Action::Desktop(control, output) => {
-                    let output = output
-                        .filter(|id| self.outputs.iter().any(|(known, _)| known == id))
-                        .or_else(|| self.preferred_output(state));
-                    if self.desktop.control(control, seat.clone(), output, qh) {
-                        self.launch_focus = Some((seat, Instant::now()));
-                    }
-                }
-                Action::SendToProject(project) if project != self.active_project => {
-                    if let Some(id) = state.focused.as_ref().filter(|id| self.is_visible(id)) {
-                        for member in self.family(id) {
-                            let window = self.windows.get_mut(&member).unwrap();
-                            window.project = project;
-                            window.slot = None;
+            }
+            Action::ToggleMaximize | Action::ToggleFullscreen if !self.desktop.is_menu_open() => {
+                if let Some(id) = focused_visible {
+                    let window = &self.windows[&id];
+                    let request = match action {
+                        Action::ToggleFullscreen if window.fullscreen => {
+                            WindowRequest::Unfullscreen
                         }
-                        self.restore_focus();
+                        Action::ToggleFullscreen => WindowRequest::Fullscreen(None),
+                        _ => WindowRequest::Maximize(!window.maximized),
+                    };
+                    self.window_requests.push((id, request));
+                }
+            }
+            Action::ToggleFloating if !self.desktop.is_menu_open() => {
+                if let Some(root) = self.focused_root(seat) {
+                    let window = self.windows.get_mut(&root).unwrap();
+                    window.floating = !window.floating;
+                    window.positioned = false;
+                    if window.floating {
+                        let (width, height) = window.dimensions;
+                        window.floating_dimensions =
+                            ((width * 3 / 4).max(320), (height * 3 / 4).max(240));
+                    }
+                    self.raise(&root);
+                }
+            }
+            Action::CloseFocused if !self.desktop.is_menu_open() => {
+                if let Some(id) = focused_visible {
+                    self.windows[&id].handle.close();
+                }
+            }
+            Action::ProjectSession(action) => {
+                self.project_session(seat, self.active_project, action);
+            }
+            Action::SendToProject(project) if project != self.active_project => {
+                if let Some(id) = focused_visible {
+                    for member in self.family(&id) {
+                        let window = self.windows.get_mut(&member).unwrap();
+                        window.project = project;
+                        window.slot = None;
+                    }
+                    self.restore_focus();
+                }
+            }
+            Action::NextOutput if self.outputs.len() > 1 => {
+                let Some(id) = focused_visible else { return };
+                let output = &self.windows[&id].output;
+                let Some(index) = self
+                    .outputs
+                    .iter()
+                    .position(|(id, _)| Some(id) == output.as_ref())
+                else {
+                    return;
+                };
+                let next = self.outputs[(index + 1) % self.outputs.len()].0.clone();
+                for member in self.family(&id) {
+                    self.windows.get_mut(&member).unwrap().output = Some(next.clone());
+                }
+            }
+            Action::Spawn(command) => {
+                if let Err(error) = apps::spawn_shell(&command) {
+                    self.desktop.error(error);
+                } else {
+                    self.launch_focus = Some((seat.clone(), Instant::now()));
+                }
+            }
+            Action::FocusDir(direction) => {
+                let target = match self.focused_root(seat) {
+                    Some(from) => self.neighbor(&from, direction, false),
+                    None => self.visible_roots().into_iter().next(),
+                };
+                if let Some(id) = target {
+                    self.raise(&id);
+                    self.focus(seat, Some(id));
+                }
+            }
+            Action::SwapDir(direction) => {
+                if let Some(from) = self
+                    .focused_root(seat)
+                    .filter(|id| !self.windows[id].floating)
+                {
+                    if let Some(target) = self.neighbor(&from, direction, true) {
+                        self.swap_windows(&from, &target);
                     }
                 }
-                Action::NextOutput if self.outputs.len() > 1 => {
-                    let Some(id) = state.focused.as_ref().filter(|id| self.is_visible(id)) else {
-                        continue;
-                    };
-                    let output = &self.windows[id].output;
-                    let Some(index) = self
+            }
+            Action::Promote => {
+                if let Some(from) = self
+                    .focused_root(seat)
+                    .filter(|id| !self.windows[id].floating)
+                {
+                    let output = self.windows[&from].output.clone();
+                    let first = self
+                        .visible_roots()
+                        .into_iter()
+                        .find(|id| self.windows[id].output == output && !self.windows[id].floating);
+                    if let Some(first) = first.filter(|first| *first != from) {
+                        self.swap_windows(&from, &first);
+                    }
+                }
+            }
+            Action::NextLayout | Action::Desktop(Control::Layout, _) => {
+                let next = self.layouts[self.active_project].0.next();
+                self.set_layout(next);
+            }
+            Action::SetLayout(kind) => self.set_layout(kind),
+            Action::MasterRatio(delta) => {
+                let (kind, ratio) = &mut self.layouts[self.active_project];
+                *ratio = (*ratio + delta as f32 / 100.0).clamp(0.15, 0.85);
+                if *kind != LayoutKind::Master {
+                    *kind = LayoutKind::Master;
+                }
+            }
+            Action::Power(action) | Action::Desktop(Control::RunPower(action), _) => {
+                self.desktop.close_menu();
+                self.power(action);
+            }
+            Action::Screenshot(kind) => self.screenshot(seat, kind),
+            Action::Media(key) => self.media(key),
+            Action::NightLight | Action::Desktop(Control::ToggleNightLight, _) => {
+                if !self.night_light.available() {
+                    self.desktop.notice(
+                        locale::text(
+                            "Night light is not supported",
+                            "夜間モードに対応していません",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+                let next = !self.night_light.active();
+                self.night_light.manual = Some(next);
+                self.desktop.refresh_popup();
+                self.desktop.notice(
+                    if next {
+                        locale::text("Night light on", "夜間モードをオンにしました")
+                    } else {
+                        locale::text("Night light off", "夜間モードをオフにしました")
+                    }
+                    .into(),
+                );
+            }
+            Action::KeyboardLayout | Action::Desktop(Control::KeyboardLayout, _) => {
+                if !self.input.next_layout() {
+                    self.desktop.notice(
+                        locale::text(
+                            "Set two or more layouts in [keyboard] layout to switch",
+                            "切り替えるには [keyboard] の layout に 2 つ以上の配列を設定してください",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            Action::DismissNotifications => {
+                for notification in self.desktop.notifications.dismiss_all() {
+                    self.closed(&notification, notify::CloseReason::Dismissed);
+                }
+            }
+            Action::ReloadConfig => self.reload_config(),
+            Action::Desktop(control, output) => self.desktop_control(seat, control, output, qh),
+            _ => {}
+        }
+    }
+
+    fn desktop_control(
+        &mut self,
+        seat: &ObjectId,
+        control: Control,
+        output: Option<ObjectId>,
+        qh: &QueueHandle<Self>,
+    ) {
+        match control {
+            Control::Task(id) => {
+                if self.is_visible(&id) {
+                    self.desktop.close_menu();
+                    self.raise(&id);
+                    self.focus(seat, Some(id));
+                }
+            }
+            Control::TaskClose(id) => {
+                if let Some(window) = self.windows.get(&id) {
+                    window.handle.close();
+                }
+            }
+            Control::NotificationAction(id, key) => {
+                if let Some(notification) = self.desktop.notifications.close(id) {
+                    if notification.internal {
+                        if let Some(path) = self.internal_actions.remove(&id) {
+                            let _ = apps::spawn("gio", &["open", &path.to_string_lossy()]);
+                        }
+                    } else if let Some(bus) = &self.session_bus {
+                        bus.action_invoked(id, &key);
+                        bus.notification_closed(id, notify::CloseReason::Dismissed as u32);
+                    }
+                }
+            }
+            Control::NotificationClose(id) => {
+                if let Some(notification) = self.desktop.notifications.close(id) {
+                    self.closed(&notification, notify::CloseReason::Dismissed);
+                }
+            }
+            Control::HistoryRemove(id) => {
+                self.desktop.notifications.remove_from_history(id);
+                self.desktop.refresh_popup();
+            }
+            Control::ClearNotifications => {
+                self.desktop.notifications.clear_history();
+                self.desktop.refresh_popup();
+            }
+            Control::ToggleDnd => {
+                self.desktop.notifications.do_not_disturb ^= true;
+                self.desktop.refresh_popup();
+            }
+            Control::DisplaySettings => {
+                self.desktop.close_menu();
+                let command = self.config.commands.display_settings.clone();
+                if let Err(error) = apps::spawn_shell(&command) {
+                    self.desktop.error(error);
+                }
+            }
+            Control::EditConfig => {
+                self.desktop.close_menu();
+                match ensure_config_file() {
+                    Ok(path) => {
+                        if let Err(error) = apps::spawn("gio", &["open", &path.to_string_lossy()]) {
+                            self.desktop.error(error);
+                        }
+                    }
+                    Err(error) => self.desktop.error(error),
+                }
+            }
+            Control::Clipboard => {
+                if !self.clipboard.available() {
+                    self.desktop.notice(
+                        locale::text(
+                            "Clipboard history is not supported",
+                            "クリップボードの履歴に対応していません",
+                        )
+                        .into(),
+                    );
+                    return;
+                }
+                self.desktop.set_clipboard_view(&self.clipboard.history);
+                let output = output.or_else(|| self.preferred_output(&self.seats[seat].1));
+                self.desktop
+                    .control(Control::Clipboard, seat.clone(), output, qh);
+            }
+            Control::ClipboardPick(index) => {
+                self.desktop.close_menu();
+                if let Some(text) = self.clipboard.history.get(index).cloned() {
+                    self.clipboard.set_text(text, qh);
+                    self.desktop
+                        .notice(locale::text("Copied", "コピーしました").into());
+                }
+            }
+            Control::ClipboardClear => {
+                self.clipboard.history.clear();
+                self.desktop.set_clipboard_view(&[]);
+            }
+            Control::TrayActivate { key, x, y } => {
+                self.desktop.close_menu();
+                if let Some(bus) = &self.session_bus {
+                    bus.tray(tray::Command::Activate { key, x, y });
+                }
+            }
+            Control::TraySecondary { key, x, y } => {
+                if let Some(bus) = &self.session_bus {
+                    bus.tray(tray::Command::Secondary { key, x, y });
+                }
+            }
+            Control::TrayMenu { key } => {
+                if let Some(bus) = &self.session_bus {
+                    bus.tray(tray::Command::Menu { key: key.clone() });
+                }
+                let output = output.or_else(|| self.preferred_output(&self.seats[seat].1));
+                self.desktop
+                    .control(Control::TrayMenu { key }, seat.clone(), output, qh);
+            }
+            Control::TrayMenuItem { key, id } => {
+                self.desktop.close_menu();
+                if let Some(bus) = &self.session_bus {
+                    bus.tray(tray::Command::MenuEvent { key, id });
+                }
+            }
+            Control::SessionCommand(project, action) => self.project_session(seat, project, action),
+            control => {
+                let output = output
+                    .filter(|id| self.outputs.iter().any(|(known, _)| known == id))
+                    .or_else(|| self.preferred_output(&self.seats[seat].1));
+                if self.desktop.control(control, seat.clone(), output, qh) {
+                    self.launch_focus = Some((seat.clone(), Instant::now()));
+                }
+            }
+        }
+    }
+
+    fn closed(&self, notification: &notify::Notification, reason: notify::CloseReason) {
+        if !notification.internal {
+            if let Some(bus) = &self.session_bus {
+                bus.notification_closed(notification.id, reason as u32);
+            }
+        }
+    }
+
+    fn set_layout(&mut self, kind: LayoutKind) {
+        self.layouts[self.active_project].0 = kind;
+        let id = OSD_BASE_ID + 8;
+        self.desktop.notifications.close(id);
+        self.desktop.notifications.add(
+            notify::Notification {
+                id,
+                app_name: format!(
+                    "{} {}",
+                    locale::text("Project", "プロジェクト"),
+                    self.active_project + 1
+                ),
+                summary: kind.label().into(),
+                body: String::new(),
+                actions: Vec::new(),
+                urgency: notify::Urgency::Normal,
+                value: None,
+                desktop_entry: None,
+                transient: true,
+                timeout: Some(Duration::from_millis(1500)),
+                internal: true,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn lock(&mut self) {
+        if self.locked {
+            return;
+        }
+        self.desktop.close_menu();
+        match power::lock_command(self.config.commands.lock.as_deref()) {
+            Some(command) => {
+                if let Err(error) = apps::spawn_shell(&command) {
+                    self.desktop.error(error);
+                }
+            }
+            None => self.desktop.error(io::Error::other(locale::text(
+                "Install swaylock to lock the screen",
+                "画面をロックするには swaylock をインストールしてください",
+            ))),
+        }
+    }
+
+    fn power(&mut self, action: PowerAction) {
+        match action {
+            PowerAction::Lock => self.lock(),
+            PowerAction::Logout => {
+                if self.manager.version() >= 4 {
+                    self.desktop.begin_exit();
+                    state::remove();
+                    self.manager.exit_session();
+                } else {
+                    self.report_error(
+                        locale::text(
+                            "This River cannot end the session",
+                            "この River はセッションを終了できません",
+                        )
+                        .into(),
+                    );
+                }
+            }
+            _ => match &self.system_bus {
+                Some(system) => system.send(bus::SystemCommand::Power(action)),
+                None => self.report_error(
+                    locale::text(
+                        "logind is not available for power actions",
+                        "電源操作に必要な logind を利用できません",
+                    )
+                    .into(),
+                ),
+            },
+        }
+    }
+
+    fn screenshot(&mut self, seat: &ObjectId, kind: ScreenshotKind) {
+        let target = match kind {
+            ScreenshotKind::Area => screenshot::Target::Area,
+            ScreenshotKind::Output => {
+                let output = self.preferred_output(&self.seats[seat].1);
+                let name = output
+                    .and_then(|id| self.outputs.iter().find(|(known, _)| *known == id))
+                    .and_then(|(_, output)| output.name.clone())
+                    .unwrap_or_default();
+                screenshot::Target::Output(name)
+            }
+            ScreenshotKind::Window => {
+                let Some(rect) = self.seats[seat]
+                    .1
+                    .focused
+                    .clone()
+                    .and_then(|id| self.global_rect(&id))
+                else {
+                    self.desktop.notice(
+                        locale::text("No window is focused", "フォーカス中の窓がありません").into(),
+                    );
+                    return;
+                };
+                screenshot::Target::Region {
+                    x: rect.offset.0,
+                    y: rect.offset.1,
+                    width: rect.size.0,
+                    height: rect.size.1,
+                }
+            }
+        };
+        let directory = screenshot::directory(self.config.commands.screenshot_dir.as_deref());
+        screenshot::take(target, directory, self.events.clone());
+    }
+
+    fn osd(&mut self, kind: OsdKind, value: u8, muted: bool) {
+        let (id, title) = match kind {
+            OsdKind::Volume => (OSD_BASE_ID, locale::text("Volume", "音量")),
+            OsdKind::Microphone => (OSD_BASE_ID + 1, locale::text("Microphone", "マイク")),
+            OsdKind::Brightness => (OSD_BASE_ID + 2, locale::text("Brightness", "画面の明るさ")),
+        };
+        self.desktop.notifications.add(
+            notify::Notification {
+                id,
+                app_name: String::new(),
+                summary: title.into(),
+                body: if muted {
+                    locale::text("Muted", "ミュート中").into()
+                } else {
+                    String::new()
+                },
+                actions: Vec::new(),
+                urgency: notify::Urgency::Low,
+                value: Some(if muted { 0 } else { value }),
+                desktop_entry: None,
+                transient: true,
+                timeout: Some(Duration::from_millis(1500)),
+                internal: true,
+            },
+            Instant::now(),
+        );
+    }
+
+    fn media(&mut self, key: MediaKey) {
+        match key {
+            MediaKey::VolumeUp | MediaKey::VolumeDown | MediaKey::Mute | MediaKey::MicMute => {
+                media::volume(key, self.events.clone());
+            }
+            MediaKey::BrightnessUp | MediaKey::BrightnessDown => {
+                let Some(backlight) = power::backlight(self.config.commands.backlight.as_deref())
+                else {
+                    self.desktop.notice(
+                        locale::text(
+                            "No adjustable backlight",
+                            "明るさを調整できる画面がありません",
+                        )
+                        .into(),
+                    );
+                    return;
+                };
+                let Some(current) = backlight.current() else {
+                    return;
+                };
+                let delta = if key == MediaKey::BrightnessUp { 5 } else { -5 };
+                let next = backlight.step(current, delta);
+                match &self.system_bus {
+                    Some(system) => system.send(bus::SystemCommand::Brightness {
+                        device: backlight.name.clone(),
+                        value: next,
+                    }),
+                    None => {
+                        if fs::write(backlight.path.join("brightness"), next.to_string()).is_err() {
+                            let _ = apps::spawn("brightnessctl", &["set", &next.to_string()]);
+                        }
+                    }
+                }
+                self.osd(OsdKind::Brightness, backlight.percent(next), false);
+            }
+            _ => match &self.session_bus {
+                Some(bus) => bus.media(key),
+                None => self.report_error("D-Bus session bus is not available".into()),
+            },
+        }
+    }
+
+    fn apply_config(&mut self, config: Config, error: Option<String>) {
+        self.config = config;
+        tiling::set_gap(self.config.general.gap);
+        self.animations = self.manager.version() >= 2
+            && self.config.general.animations
+            && env::var_os("KAWARAWM_ANIMATIONS").is_none_or(|value| value != "0");
+        let (bindings, binding_errors) = config::bindings(&self.config);
+        self.bindings = bindings;
+        self.rebind = true;
+        let color = config::parse_color(&self.config.appearance.border_color).unwrap_or(0x7ac3b8);
+        self.border = (
+            color >> 16 & 0xff,
+            color >> 8 & 0xff,
+            color & 0xff,
+            self.config.appearance.border_width,
+        );
+        for window in self.windows.values_mut() {
+            window.focused_border = false;
+            window.handle.set_borders(Edges::all(), 0, 0, 0, 0, 0);
+        }
+        self.idle.reset();
+        self.applied_outputs.clear();
+        let input_result = self.input.configure(
+            &self.config.keyboard,
+            &self.config.touchpad,
+            &self.config.mouse,
+            &self.qh,
+        );
+        let wallpaper = Wallpaper {
+            path: self.config.appearance.wallpaper.clone(),
+            mode: self.config.appearance.wallpaper_mode,
+        };
+        let wallpaper_result = self.desktop.set_wallpaper(&wallpaper);
+        for message in error
+            .into_iter()
+            .chain(binding_errors)
+            .chain(input_result.err())
+            .chain(wallpaper_result.err())
+        {
+            self.desktop.error(io::Error::other(message));
+        }
+        self.clock_deadline = Instant::now();
+        self.request_manage();
+    }
+
+    fn reload_config(&mut self) {
+        let (config, error) = config::load();
+        let ok = error.is_none();
+        self.apply_config(config, error);
+        if ok {
+            self.desktop
+                .notice(locale::text("Configuration reloaded", "設定を再読み込みしました").into());
+        }
+    }
+
+    /// Clock, battery, notification expiry and the sleep lock deadline.
+    fn tick(&mut self) {
+        let now = Instant::now();
+        if now >= self.clock_deadline {
+            let time = clock::LocalTime::now();
+            self.clock = time.panel(self.config.general.twelve_hour_clock);
+            let night = &self.config.night_light;
+            let scheduled = night.enabled
+                && match (
+                    clock::parse_hhmm(&night.start),
+                    clock::parse_hhmm(&night.end),
+                ) {
+                    (Some(start), Some(end)) => clock::within(time.minutes(), start, end),
+                    _ => false,
+                };
+            if scheduled != self.night_light.scheduled {
+                self.night_light.scheduled = scheduled;
+                self.night_light.manual = None;
+            }
+            log::rotate_if_needed();
+            self.clock_deadline = clock::next_minute();
+        }
+        if now >= self.battery_deadline {
+            self.battery = power::battery();
+            self.battery_deadline = now + Duration::from_secs(30);
+        }
+        for notification in self.desktop.notifications.expire(now) {
+            self.closed(&notification, notify::CloseReason::Expired);
+        }
+        if self.sleep_release.is_some_and(|deadline| now >= deadline) {
+            self.release_sleep();
+        }
+    }
+
+    fn release_sleep(&mut self) {
+        self.sleep_release = None;
+        if let Some(system) = &self.system_bus {
+            system.send(bus::SystemCommand::ReleaseSleepLock);
+        }
+    }
+
+    fn wl_outputs(&self) -> Vec<(ObjectId, wl_output::WlOutput)> {
+        self.outputs
+            .iter()
+            .filter_map(|(id, output)| Some((id.clone(), output.wl_output.clone()?)))
+            .collect()
+    }
+
+    fn seats_changed(&mut self) {
+        self.request_manage();
+    }
+
+    /// Idle timers, night light, input settings, clipboard seats and output configuration.
+    fn sync_services(&mut self, qh: &QueueHandle<Self>) {
+        let seats = self.desktop.wl_seats();
+        for (id, seat) in &seats {
+            self.clipboard.add_seat(id, seat, qh);
+        }
+        let fullscreen = self.windows.values().any(|window| {
+            window.fullscreen && window.project == self.active_project && window.output.is_some()
+        });
+        let inhibited = self.dbus_inhibited || fullscreen;
+        let (lock_after, screen_off_after) = if inhibited {
+            (0, 0)
+        } else {
+            (
+                self.config.idle.lock_after,
+                self.config.idle.screen_off_after,
+            )
+        };
+        self.idle
+            .configure(&seats, lock_after, screen_off_after, qh);
+        let outputs = self.wl_outputs();
+        let kelvin = self
+            .night_light
+            .active()
+            .then_some(self.config.night_light.temperature);
+        self.night_light.sync(&outputs, kelvin, qh);
+        self.desktop.night_light = self
+            .night_light
+            .available()
+            .then(|| self.night_light.active());
+        if self.input.has_pending() {
+            self.input.apply(qh);
+        }
+        let pending: Vec<_> = self
+            .config
+            .outputs
+            .iter()
+            .filter(|config| {
+                !self.applied_outputs.contains(&config.name)
+                    && self
                         .outputs
                         .iter()
-                        .position(|(id, _)| Some(id) == output.as_ref())
-                    else {
-                        continue;
-                    };
-                    let next = self.outputs[(index + 1) % self.outputs.len()].0.clone();
-                    for member in self.family(id) {
-                        self.windows.get_mut(&member).unwrap().output = Some(next.clone());
-                    }
+                        .any(|(_, output)| output.name.as_deref() == Some(config.name.as_str()))
+            })
+            .cloned()
+            .collect();
+        for config in pending {
+            self.applied_outputs.insert(config.name.clone());
+            let args = config.wlr_randr_args();
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                match std::process::Command::new("wlr-randr").args(&args).output() {
+                    Ok(output) if output.status.success() => {}
+                    Ok(output) => events.send(Event::Error(format!(
+                        "wlr-randr: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ))),
+                    Err(error) => events.send(Event::Error(format!(
+                        "{}: wlr-randr: {error}",
+                        locale::text(
+                            "Display configuration needs wlr-randr",
+                            "ディスプレイ設定には wlr-randr が必要です"
+                        )
+                    ))),
                 }
-                _ => {}
+            });
+        }
+    }
+
+    fn save_runtime_state(&mut self) {
+        let windows = self
+            .windows
+            .iter()
+            .filter(|(id, _)| self.family_root((*id).clone()) == **id)
+            .filter_map(|(_, window)| {
+                let identifier = window.identifier.clone()?;
+                let output = window
+                    .output
+                    .as_ref()
+                    .and_then(|id| self.outputs.iter().find(|(known, _)| known == id))
+                    .and_then(|(_, output)| output.name.clone());
+                Some((
+                    identifier,
+                    state::WindowState {
+                        project: window.project,
+                        output,
+                        slot: window.slot,
+                        order: window.order,
+                        floating: window.floating,
+                        maximized: window.maximized,
+                        offset: window.positioned.then_some(window.offset),
+                        size: window.floating.then_some(window.floating_dimensions),
+                    },
+                ))
+            })
+            .collect();
+        let encoded = state::encode(&state::RuntimeState {
+            active_project: self.active_project,
+            layouts: self.layouts.to_vec(),
+            windows,
+        });
+        if encoded != self.written_state {
+            if let Err(error) = state::save(&encoded) {
+                log!("runtime state: {error}");
             }
+            self.written_state = encoded;
         }
     }
 
@@ -1071,7 +2059,7 @@ impl Wm {
                 let still_on_output = self.windows.get(&drag.window).is_some_and(|window| {
                     window.project == self.active_project
                         && window.output.as_ref() == Some(&drag.output)
-                        && window.parent.is_some()
+                        && (window.parent.is_some() || window.floating)
                         && !window.maximized
                         && !window.fullscreen
                 });
@@ -1092,15 +2080,28 @@ impl Wm {
                 }
             }
 
-            let Some((id, edges)) = state.pending_drag.take() else {
+            let Some(pending) = state.pending_drag.take() else {
                 continue;
             };
+            let id = pending.window;
             if state.drag.is_some() || occupied.contains(&id) {
                 continue;
             }
+            if pending.float_tiled {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    if let Arrangement::Tiled(tile) = window.arrangement {
+                        if window.parent.is_none() && window.project == self.active_project {
+                            window.floating = true;
+                            window.floating_dimensions = tile.size;
+                            window.offset = tile.offset;
+                            window.positioned = true;
+                        }
+                    }
+                }
+            }
             let Some(window) = self.windows.get_mut(&id).filter(|window| {
                 window.project == self.active_project
-                    && window.parent.is_some()
+                    && (window.parent.is_some() || window.floating)
                     && !window.maximized
                     && !window.fullscreen
             }) else {
@@ -1113,15 +2114,20 @@ impl Wm {
             else {
                 continue;
             };
-            let resize = if let Some(edges) = edges {
-                if window.dimensions.0 <= 0 || window.dimensions.1 <= 0 {
+            let resize = if let Some(edges) = pending.edges {
+                let size = if window.dimensions.0 > 0 && window.dimensions.1 > 0 {
+                    window.dimensions
+                } else {
+                    window.floating_dimensions
+                };
+                if size.0 <= 0 || size.1 <= 0 {
                     continue;
                 }
                 window.handle.inform_resize_start();
                 Some(Resize {
                     edges,
-                    origin_size: window.dimensions,
-                    last_size: window.dimensions,
+                    origin_size: size,
+                    last_size: size,
                     delta: (0, 0),
                 })
             } else {
@@ -1141,77 +2147,49 @@ impl Wm {
     }
 
     fn install_bindings(&mut self, qh: &QueueHandle<Self>) {
-        for id in std::mem::take(&mut self.new_seats) {
+        let seats: Vec<ObjectId> = if std::mem::take(&mut self.rebind) {
+            self.new_seats.clear();
+            self.seats.keys().cloned().collect()
+        } else {
+            std::mem::take(&mut self.new_seats)
+        };
+        for id in seats {
             let Some((seat, state)) = self.seats.get_mut(&id) else {
                 continue;
             };
-            for (button, modifiers, action) in [
-                (BTN_RIGHT, Modifiers::Mod4, PointerAction::Close),
-                (BTN_LEFT, Modifiers::Mod4, PointerAction::Move),
-                (
-                    BTN_LEFT,
-                    Modifiers::Mod4 | Modifiers::Shift,
-                    PointerAction::Resize,
-                ),
-            ] {
-                let binding = seat.get_pointer_binding(button, modifiers, qh, (id.clone(), action));
-                binding.enable();
-                state.pointer_bindings.push(binding);
-            }
-
-            let modifiers = Modifiers::Mod4 | Modifiers::Mod1;
-            let projects = (0..PROJECT_COUNT).flat_map(|project| {
-                let key = u32::from(b'1') + project as u32;
-                [
-                    (key, modifiers, Action::SwitchProject(project)),
+            if state.pointer_bindings.is_empty() {
+                for (button, modifiers, action) in [
+                    (BTN_RIGHT, Modifiers::Mod4, PointerAction::Close),
+                    (BTN_LEFT, Modifiers::Mod4, PointerAction::Move),
                     (
-                        key,
-                        modifiers | Modifiers::Shift,
-                        Action::SendToProject(project),
+                        BTN_LEFT,
+                        Modifiers::Mod4 | Modifiers::Shift,
+                        PointerAction::Resize,
                     ),
-                ]
-            });
-            for (key, modifiers, action) in projects.chain([
-                (
-                    xkbcommon_dl::keysyms::Down,
-                    modifiers,
-                    Action::StepProject(1),
-                ),
-                (
-                    xkbcommon_dl::keysyms::Up,
-                    modifiers,
-                    Action::StepProject(-1),
-                ),
-                (u32::from(b'm'), modifiers, Action::NextOutput),
-                (
-                    u32::from(b's'),
-                    modifiers,
-                    Action::ProjectSession(SessionAction::Save),
-                ),
-                (
-                    u32::from(b'o'),
-                    modifiers,
-                    Action::ProjectSession(SessionAction::Restore),
-                ),
-                (
-                    u32::from(b'x'),
-                    modifiers,
-                    Action::ProjectSession(SessionAction::Close),
-                ),
-                (
-                    0xff0d,
-                    Modifiers::Mod4,
-                    Action::Desktop(Control::Terminal, None),
-                ),
-                (0x20, Modifiers::Mod4, Action::Desktop(Control::Apps, None)),
-                (u32::from(b'q'), Modifiers::Mod4, Action::CloseFocused),
-                (0xff09, modifiers, Action::CycleWindow),
-                (u32::from(b'f'), Modifiers::Mod4, Action::ToggleMaximize),
-                (0xffc8, Modifiers::Mod4, Action::ToggleFullscreen),
-            ]) {
-                let binding =
-                    self.keyboard
-                        .get_xkb_binding(seat, key, modifiers, qh, (id.clone(), action));
+                ] {
+                    let binding =
+                        seat.get_pointer_binding(button, modifiers, qh, (id.clone(), action));
+                    binding.enable();
+                    state.pointer_bindings.push(binding);
+                }
+            }
+            if !state.cursor_set && seat.version() >= 2 {
+                state.cursor_set = true;
+                if let Some(theme) = &self.config.appearance.cursor_theme {
+                    seat.set_xcursor_theme(theme.clone(), self.config.appearance.cursor_size);
+                }
+            }
+            for binding in state.key_bindings.drain(..) {
+                binding.destroy();
+            }
+            for (chord, action) in &self.bindings {
+                let binding = self.keyboard.get_xkb_binding(
+                    seat,
+                    chord.keysym,
+                    Modifiers::from_bits_truncate(chord.modifiers),
+                    qh,
+                    (id.clone(), action.clone()),
+                );
                 binding.enable();
                 state.key_bindings.push(binding);
             }
@@ -1220,6 +2198,7 @@ impl Wm {
 
     fn manage(&mut self, qh: &QueueHandle<Self>) {
         self.timer_requested = false;
+        self.tick();
         self.install_bindings(qh);
         self.place_new_windows();
         self.sync_window_assignments();
@@ -1230,6 +2209,8 @@ impl Wm {
         self.arrange_windows();
         self.restore_focus();
         self.sync_desktop_focus();
+        self.sync_services(qh);
+        self.save_runtime_state();
     }
 
     fn floating_offset(&self, window: &Window, output: &Output) -> Point {
@@ -1243,7 +2224,7 @@ impl Wm {
                 Arrangement::Floating => (self.floating_offset(parent, output), parent.dimensions),
             },
             None => {
-                let area = work_area(output.dimensions);
+                let area = output.work_area();
                 (area.offset, area.size)
             }
         };
@@ -1253,6 +2234,51 @@ impl Wm {
             (offset.0 + (size.0 - width) / 2).clamp(0, (output.dimensions.0 - width).max(0)),
             (offset.1 + (size.1 - height) / 2).clamp(top, (output.dimensions.1 - height).max(top)),
         )
+    }
+
+    fn panel_state(&self) -> PanelState {
+        let mut occupied = [false; PROJECT_COUNT];
+        for window in self.windows.values() {
+            occupied[window.project] = true;
+        }
+        let focused: HashSet<_> = self
+            .seats
+            .values()
+            .filter_map(|(_, seat)| seat.focused.clone())
+            .map(|id| self.family_root(id))
+            .collect();
+        let tasks = self
+            .visible_roots()
+            .into_iter()
+            .map(|id| {
+                let window = &self.windows[&id];
+                let label = if window.title.is_empty() {
+                    window.app_id.clone().unwrap_or_else(|| "?".into())
+                } else {
+                    window.title.clone()
+                };
+                Task {
+                    focused: focused.contains(&id),
+                    id,
+                    label,
+                }
+            })
+            .collect();
+        PanelState {
+            active: self.active_project,
+            occupied,
+            urgent: self.urgent,
+            layout: self.layouts[self.active_project].0,
+            tasks,
+            clock: self.clock.clone(),
+            battery: self.battery,
+            keyboard_layout: (self.input.layout_count() > 1)
+                .then(|| self.input.layout_name.clone())
+                .flatten(),
+            unread: self.desktop.notifications.unread,
+            dnd: self.desktop.notifications.do_not_disturb,
+            night_light: self.night_light.active(),
+        }
     }
 
     fn render(&mut self, qh: &QueueHandle<Self>) {
@@ -1279,6 +2305,7 @@ impl Wm {
                 Some((id.clone(), self.floating_offset(window, output)))
             })
             .collect();
+        let (red, green, blue, border_width) = self.border;
         for (id, window) in &mut self.windows {
             let output = window.output.as_ref().and_then(|id| {
                 self.outputs
@@ -1287,7 +2314,8 @@ impl Wm {
                     .map(|(_, state)| state)
             });
             let visible = window.project == self.active_project || previous == Some(window.project);
-            let border = window.project == self.active_project
+            let border = border_width > 0
+                && window.project == self.active_project
                 && output.is_some()
                 && matches!(
                     window.arrangement,
@@ -1301,10 +2329,10 @@ impl Wm {
                 let channel = |value: u32| value * 0x0101_0101;
                 window.handle.set_borders(
                     Edges::all(),
-                    if border { 2 } else { 0 },
-                    channel(0x7a),
-                    channel(0xc3),
-                    channel(0xb8),
+                    if border { border_width } else { 0 },
+                    channel(red),
+                    channel(green),
+                    channel(blue),
                     u32::MAX,
                 );
                 window.focused_border = border;
@@ -1361,10 +2389,20 @@ impl Wm {
                     .get(*id)
                     .is_some_and(|window| Some(window.project) == front)
             };
+            let floating_last = |id: &&ObjectId| {
+                self.windows
+                    .get(*id)
+                    .is_some_and(|window| window.floating && window.parent.is_none())
+            };
             let ordered = self
                 .stack
                 .iter()
-                .filter(|id| !in_front(id))
+                .filter(|id| !in_front(id) && !floating_last(id))
+                .chain(
+                    self.stack
+                        .iter()
+                        .filter(|id| !in_front(id) && floating_last(id)),
+                )
                 .chain(self.stack.iter().filter(in_front));
             for id in ordered {
                 // Emit ancestors before their children even if the parent was last focused.
@@ -1383,28 +2421,7 @@ impl Wm {
                 }
             }
         }
-        let mut occupied = [false; PROJECT_COUNT];
-        for window in self.windows.values() {
-            occupied[window.project] = true;
-        }
-        let title = self
-            .stack
-            .iter()
-            .rev()
-            .find(|id| {
-                self.is_visible(id)
-                    && self
-                        .seats
-                        .values()
-                        .any(|(_, seat)| seat.focused.as_ref() == Some(id))
-            })
-            .map(|id| self.windows[id].title.clone())
-            .unwrap_or_default();
-        let panel = PanelState {
-            active: self.active_project,
-            occupied,
-            title,
-        };
+        let panel = self.panel_state();
         let fullscreen_outputs = self
             .windows
             .values()
@@ -1413,11 +2430,19 @@ impl Wm {
                 _ => None,
             })
             .collect();
-        if let Err(error) = self
-            .desktop
-            .render(&self.outputs, &panel, &fullscreen_outputs, qh)
-        {
-            eprintln!("desktop rendering failed: {error}");
+        let toast_output = self
+            .seats
+            .values()
+            .next()
+            .and_then(|(_, seat)| self.preferred_output(seat));
+        if let Err(error) = self.desktop.render(
+            &self.outputs,
+            &panel,
+            &fullscreen_outputs,
+            toast_output.as_ref(),
+            qh,
+        ) {
+            log!("desktop rendering failed: {error}");
         }
     }
 
@@ -1437,6 +2462,147 @@ impl Wm {
         }
         frame
     }
+
+    fn idle_changed(&mut self, kind: idle::IdleKind, idle: bool) {
+        match (kind, idle) {
+            (idle::IdleKind::Lock, true) => self.lock(),
+            (idle::IdleKind::ScreenOff, true) => {
+                let outputs = self.wl_outputs();
+                self.idle.set_screens(false, &outputs, &self.qh);
+            }
+            (idle::IdleKind::ScreenOff, false) => {
+                let outputs = self.wl_outputs();
+                self.idle.set_screens(true, &outputs, &self.qh);
+            }
+            (idle::IdleKind::Lock, false) => {}
+        }
+    }
+
+    /// Work that background threads finished.
+    fn background(&mut self) {
+        let mut changed = self.desktop.update_quick_settings();
+        while let Ok(event) = self.event_queue.try_recv() {
+            changed = true;
+            self.handle_event(event);
+        }
+        if changed {
+            self.request_manage();
+        }
+    }
+
+    fn mark_urgent(&mut self, notification: &notify::Notification) {
+        let names: Vec<String> = [
+            notification.desktop_entry.clone(),
+            Some(notification.app_name.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|name| !name.is_empty())
+        .map(|name| name.to_lowercase())
+        .collect();
+        if names.is_empty() {
+            return;
+        }
+        for window in self.windows.values() {
+            if window.project == self.active_project || window.parent.is_some() {
+                continue;
+            }
+            let Some(app_id) = window.app_id.as_deref().map(str::to_lowercase) else {
+                continue;
+            };
+            if names
+                .iter()
+                .any(|name| session::same_app_id(name, &app_id) || app_id.ends_with(name.as_str()))
+            {
+                self.urgent[window.project] = true;
+            }
+        }
+    }
+
+    fn handle_event(&mut self, event: Event) {
+        match event {
+            Event::Notify(notification) => {
+                self.mark_urgent(&notification);
+                self.desktop.notifications.add(notification, Instant::now());
+                self.desktop.refresh_popup();
+            }
+            Event::CloseNotification(id) => {
+                if self.desktop.notifications.close(id).is_some() {
+                    if let Some(bus) = &self.session_bus {
+                        bus.notification_closed(id, notify::CloseReason::Closed as u32);
+                    }
+                }
+            }
+            Event::Tray(items) => self.desktop.set_tray(items),
+            Event::TrayMenu { key, items } => self.desktop.tray_menu(key, items),
+            Event::Inhibited(inhibited) => self.dbus_inhibited = inhibited,
+            Event::PrepareForSleep(true) => {
+                if self.config.idle.lock_before_sleep {
+                    self.lock();
+                    self.sleep_release = Some(Instant::now() + Duration::from_secs(3));
+                } else {
+                    self.release_sleep();
+                }
+            }
+            Event::PrepareForSleep(false) => {
+                let outputs = self.wl_outputs();
+                self.idle.set_screens(true, &outputs, &self.qh);
+                self.idle.reset();
+                if self.config.idle.lock_before_sleep {
+                    if let Some(system) = &self.system_bus {
+                        system.send(bus::SystemCommand::TakeSleepLock);
+                    }
+                }
+            }
+            Event::LockRequested => self.lock(),
+            Event::CanHibernate(can) => self.desktop.can_hibernate = can,
+            Event::ClipboardText(text) => {
+                self.clipboard.record(text);
+                self.desktop.set_clipboard_view(&self.clipboard.history);
+            }
+            Event::Screenshot(Ok(path)) => {
+                if let Ok(bytes) = fs::read(&path) {
+                    let qh = self.qh.clone();
+                    self.clipboard.set(vec!["image/png".into()], bytes, &qh);
+                }
+                let id = self.desktop.notice_with_body(
+                    locale::text("Screenshot saved", "スクリーンショットを保存しました").into(),
+                    format!(
+                        "{}\n{}",
+                        path.display(),
+                        locale::text(
+                            "Copied to the clipboard · click to open",
+                            "クリップボードにもコピーしました · クリックで開きます"
+                        )
+                    ),
+                );
+                self.desktop.add_default_action(id);
+                self.internal_actions.insert(id, path);
+            }
+            Event::Screenshot(Err(error)) | Event::Error(error) => {
+                self.desktop.error(io::Error::other(error));
+            }
+            Event::Osd { kind, value, muted } => self.osd(kind, value, muted),
+        }
+    }
+}
+
+fn debug_enabled() -> bool {
+    static DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DEBUG.get_or_init(|| env::var_os("KAWARAWM_DEBUG").is_some_and(|value| value != "0"))
+}
+
+const DEFAULT_CONFIG: &str = include_str!("../data/config.toml");
+
+fn ensure_config_file() -> io::Result<PathBuf> {
+    let path = config::path().ok_or_else(|| io::Error::other("No configuration directory"))?;
+    if !path.exists() {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&path, DEFAULT_CONFIG)?;
+    }
+    Ok(path)
 }
 
 impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListContents> for Wm {
@@ -1448,6 +2614,19 @@ impl Dispatch<wl_registry::WlRegistry, wayland_client::globals::GlobalListConten
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Wm {
+    fn event(
+        wm: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        wm.background();
     }
 }
 
@@ -1479,6 +2658,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         parent: None,
                         app_id: None,
                         title: String::new(),
+                        identifier: None,
                         order: wm.next_window_order,
                         slot: None,
                         dimensions: (0, 0),
@@ -1486,6 +2666,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         limits: SizeLimits::default(),
                         fullscreen: false,
                         maximized: false,
+                        floating: false,
                         arrangement: Arrangement::Floating,
                         rendered_clip: (0, 0, 0, 0),
                         focused_border: false,
@@ -1499,21 +2680,40 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                 wm.next_window_order += 1;
             }
             Event::Output { id } => {
-                eprintln!("output added: {}", id.id());
+                log!("output added: {}", id.id());
+                let layer = wm
+                    .layer_shell
+                    .as_ref()
+                    .map(|shell| shell.get_output(&id, qh, id.id()));
                 wm.outputs.push((
                     id.id(),
                     Output {
                         handle: id,
                         wl_output: None,
+                        layer,
                         name: None,
                         position: (0, 0),
                         dimensions: (0, 0),
+                        non_exclusive: None,
                     },
                 ));
             }
             Event::Seat { id } => {
+                let layer = wm
+                    .layer_shell
+                    .as_ref()
+                    .map(|shell| shell.get_seat(&id, qh, id.id()));
                 wm.new_seats.push(id.id());
-                wm.seats.insert(id.id(), (id, Seat::default()));
+                wm.seats.insert(
+                    id.id(),
+                    (
+                        id,
+                        Seat {
+                            layer,
+                            ..Seat::default()
+                        },
+                    ),
+                );
             }
             Event::ManageStart => {
                 wm.manage(qh);
@@ -1523,8 +2723,22 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                 wm.render(qh);
                 manager.render_finish();
             }
+            Event::SessionLocked => {
+                wm.locked = true;
+                wm.desktop.close_menu();
+                if wm.sleep_release.is_some() {
+                    wm.release_sleep();
+                }
+            }
+            Event::SessionUnlocked => {
+                wm.locked = false;
+                let outputs = wm.wl_outputs();
+                wm.idle.set_screens(true, &outputs, qh);
+                wm.idle.reset();
+                wm.request_manage();
+            }
             Event::Unavailable => {
-                eprintln!("River is already controlled by another WM");
+                log!("River is already controlled by another WM");
                 manager.destroy();
                 wm.finished = true;
             }
@@ -1532,7 +2746,6 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                 manager.destroy();
                 wm.finished = true;
             }
-            _ => {}
         }
     }
 }
@@ -1572,6 +2785,11 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                     state.app_id = app_id.filter(|id| !id.is_empty());
                 }
             }
+            river_window_v1::Event::Identifier { identifier } => {
+                if let Some(state) = wm.windows.get_mut(&window.id()) {
+                    state.identifier = Some(identifier);
+                }
+            }
             river_window_v1::Event::Parent { parent } => {
                 if let Some(state) = wm.windows.get_mut(&window.id()) {
                     let parent = parent.map(|parent| parent.id());
@@ -1609,7 +2827,11 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                     .get_mut(&seat.id())
                     .filter(|(_, state)| state.drag.is_none())
                 {
-                    state.pending_drag = Some((window.id(), None));
+                    state.pending_drag = Some(PendingDrag {
+                        window: window.id(),
+                        edges: None,
+                        float_tiled: false,
+                    });
                 }
             }
             river_window_v1::Event::PointerResizeRequested {
@@ -1621,7 +2843,11 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                     .get_mut(&seat.id())
                     .filter(|(_, state)| state.drag.is_none())
                 {
-                    state.pending_drag = Some((window.id(), Some(edges)));
+                    state.pending_drag = Some(PendingDrag {
+                        window: window.id(),
+                        edges: Some(edges),
+                        float_tiled: false,
+                    });
                 }
             }
             river_window_v1::Event::MaximizeRequested => wm
@@ -1658,6 +2884,7 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
         match event {
             Event::Removed => {
                 wm.desktop.remove_seat(&seat.id());
+                wm.clipboard.remove_seat(&seat.id());
                 let (_, state) = wm.seats.remove(&seat.id()).unwrap();
                 for binding in state.pointer_bindings {
                     binding.destroy();
@@ -1665,9 +2892,16 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
                 for binding in state.key_bindings {
                     binding.destroy();
                 }
+                if let Some(layer) = state.layer {
+                    layer.destroy();
+                }
                 seat.destroy();
+                wm.idle.reset();
             }
-            Event::WlSeat { name } => wm.desktop.bind_seat(seat.id(), name, qh),
+            Event::WlSeat { name } => {
+                wm.desktop.bind_seat(seat.id(), name, qh);
+                wm.idle.reset();
+            }
             Event::WindowInteraction { window } => {
                 wm.pending_actions
                     .push((seat.id(), Action::Focus(window.id())));
@@ -1712,13 +2946,17 @@ impl Dispatch<RiverOutputV1, ()> for Wm {
             river_output_v1::Event::Position { x, y } => state.position = (x, y),
             river_output_v1::Event::Dimensions { width, height } => {
                 state.dimensions = (width, height);
-                eprintln!("output {}: {width} × {height}", output.id());
+                log!("output {}: {width} × {height}", output.id());
             }
             river_output_v1::Event::Removed => {
                 if let Some(wl_output) = state.wl_output.take() {
                     wl_output.release();
                 }
+                if let Some(layer) = state.layer.take() {
+                    layer.destroy();
+                }
                 wm.desktop.remove_output(&output.id());
+                wm.idle.remove_output(&output.id());
                 wm.outputs.retain(|(id, _)| *id != output.id());
                 output.destroy();
             }
@@ -1738,6 +2976,57 @@ impl Dispatch<wl_output::WlOutput, ObjectId> for Wm {
         if let wl_output::Event::Name { name } = event {
             if let Some((_, output)) = wm.outputs.iter_mut().find(|(known, _)| known == id) {
                 output.name = Some(name);
+            }
+            wm.request_manage();
+        }
+    }
+}
+
+impl Dispatch<RiverLayerShellOutputV1, ObjectId> for Wm {
+    fn event(
+        wm: &mut Self,
+        _: &RiverLayerShellOutputV1,
+        event: river_layer_shell_output_v1::Event,
+        id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let river_layer_shell_output_v1::Event::NonExclusiveArea {
+            x,
+            y,
+            width,
+            height,
+        } = event;
+        if let Some((_, output)) = wm.outputs.iter_mut().find(|(known, _)| known == id) {
+            output.non_exclusive = Some(Tile {
+                offset: (x, y),
+                size: (width, height),
+            });
+        }
+    }
+}
+
+impl Dispatch<RiverLayerShellSeatV1, ObjectId> for Wm {
+    fn event(
+        wm: &mut Self,
+        _: &RiverLayerShellSeatV1,
+        event: river_layer_shell_seat_v1::Event,
+        id: &ObjectId,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some((handle, state)) = wm.seats.get_mut(id) else {
+            return;
+        };
+        match event {
+            river_layer_shell_seat_v1::Event::FocusExclusive => state.layer_focus = true,
+            river_layer_shell_seat_v1::Event::FocusNonExclusive => state.layer_focus = false,
+            river_layer_shell_seat_v1::Event::FocusNone => {
+                if std::mem::take(&mut state.layer_focus) {
+                    if let Some(window) = state.focused.as_ref().and_then(|id| wm.windows.get(id)) {
+                        handle.focus_window(&window.handle);
+                    }
+                }
             }
         }
     }
@@ -1768,7 +3057,11 @@ impl Dispatch<RiverPointerBindingV1, (ObjectId, PointerAction)> for Wm {
             PointerAction::Move | PointerAction::Resize if state.drag.is_none() => {
                 let edges =
                     matches!(action, PointerAction::Resize).then_some(Edges::Right | Edges::Bottom);
-                state.pending_drag = Some((window.clone(), edges));
+                state.pending_drag = Some(PendingDrag {
+                    window: window.clone(),
+                    edges,
+                    float_tiled: true,
+                });
                 wm.pending_actions
                     .push((seat.clone(), Action::Focus(window)));
             }
@@ -1794,6 +3087,7 @@ impl Dispatch<RiverXkbBindingV1, (ObjectId, Action)> for Wm {
 
 wayland_client::delegate_noop!(Wm: ignore RiverNodeV1);
 wayland_client::delegate_noop!(Wm: ignore RiverXkbBindingsV1);
+wayland_client::delegate_noop!(Wm: ignore RiverLayerShellV1);
 
 fn dispatch_until(
     queue: &mut EventQueue<Wm>,
@@ -1849,16 +3143,160 @@ fn dispatch_until(
     Ok(())
 }
 
+/// Exports settings that launched programs read, before any thread starts.
+fn prepare_environment(config: &Config) {
+    let set_default = |key: &str, value: Option<String>| {
+        if env::var_os(key).is_none_or(|current| current.is_empty()) {
+            if let Some(value) = value {
+                env::set_var(key, value);
+            }
+        }
+    };
+    set_default("KAWARAWM_TERMINAL", config.general.terminal.clone());
+    set_default(
+        "KAWARAWM_FONT",
+        config
+            .appearance
+            .font
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+    );
+    if let Some(theme) = &config.appearance.cursor_theme {
+        set_default("XCURSOR_THEME", Some(theme.clone()));
+        set_default(
+            "XCURSOR_SIZE",
+            Some(config.appearance.cursor_size.to_string()),
+        );
+    }
+}
+
+fn start_services(events: &Events) -> (Option<bus::Session>, Option<bus::System>) {
+    let session = bus::Session::start(events)
+        .map_err(|error| log!("{error}"))
+        .ok();
+    let system = bus::System::start(events)
+        .map_err(|error| log!("{error}"))
+        .ok();
+    (session, system)
+}
+
+fn bind_optional<I>(
+    globals: &GlobalList,
+    qh: &QueueHandle<Wm>,
+    version: std::ops::RangeInclusive<u32>,
+) -> Option<I>
+where
+    I: Proxy + 'static,
+    Wm: Dispatch<I, ()>,
+{
+    globals.bind(qh, version, ()).ok()
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
+    log::init();
+    let (config, config_error) = config::load();
+    prepare_environment(&config);
+    let restarted = env::var_os("KAWARAWM_RESTARTED").is_some();
+    if !restarted {
+        state::remove();
+    }
+    let saved_state = restarted.then(state::load).flatten();
+
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<Wm>(&connection)?;
     let qh = queue.handle();
     let manager: RiverWindowManagerV1 = globals.bind(&qh, 1..=4, ())?;
     let keyboard = globals.bind(&qh, 1..=1, ())?;
-    let animations = manager.version() >= 2
-        && std::env::var_os("KAWARAWM_ANIMATIONS").is_none_or(|value| value != "0");
-    let desktop = Desktop::new(&globals, manager.clone(), &qh, connection.clone())?;
-    let mut wm = Wm::new(keyboard, desktop, animations);
+    let (events, event_queue) = Events::new(connection.clone(), qh.clone());
+    let wallpaper = Wallpaper {
+        path: config.appearance.wallpaper.clone(),
+        mode: config.appearance.wallpaper_mode,
+    };
+    let desktop = Desktop::new(
+        &globals,
+        manager.clone(),
+        &qh,
+        connection.clone(),
+        &wallpaper,
+    )?;
+    let (session_bus, system_bus) = start_services(&events);
+    if session_bus.is_none() {
+        log!("notifications and the tray are unavailable without a session bus");
+    }
+    let layouts = saved_state
+        .as_ref()
+        .map(|state| state.layouts.clone())
+        .filter(|layouts| layouts.len() == PROJECT_COUNT)
+        .map(|layouts| std::array::from_fn(|index| layouts[index]))
+        .unwrap_or([(config.general.layout, config.general.master_ratio); PROJECT_COUNT]);
+    let next_window_order = saved_state
+        .as_ref()
+        .and_then(|state| state.windows.values().map(|window| window.order + 1).max())
+        .unwrap_or(0);
+    let mut wm = Wm {
+        keyboard,
+        qh: qh.clone(),
+        desktop,
+        config: Config::default(),
+        bindings: BTreeMap::new(),
+        rebind: true,
+        border: (0x7a, 0xc3, 0xb8, 2),
+        idle: idle::Idle::new(&globals, &qh),
+        night_light: gamma::NightLight::new(&globals, &qh),
+        clipboard: clipboard::Clipboard::new(&globals, &qh, events.clone()),
+        input: input::Input::new(&globals, &qh),
+        layer_shell: bind_optional(&globals, &qh, 1..=1),
+        events,
+        event_queue,
+        session_bus,
+        system_bus,
+        launch_focus: None,
+        windows: HashMap::new(),
+        outputs: Vec::new(),
+        seats: HashMap::new(),
+        pending_windows: Vec::new(),
+        window_requests: Vec::new(),
+        next_window_order,
+        pending_actions: Vec::new(),
+        new_seats: Vec::new(),
+        stack: Vec::new(),
+        restack: false,
+        active_project: saved_state
+            .as_ref()
+            .map_or(0, |state| state.active_project.min(PROJECT_COUNT - 1)),
+        layouts,
+        urgent: [false; PROJECT_COUNT],
+        restore: None,
+        animations: false,
+        transition: None,
+        transition_front: None,
+        next_frame: None,
+        timer_requested: false,
+        clock: String::new(),
+        clock_deadline: Instant::now(),
+        battery: None,
+        battery_deadline: Instant::now(),
+        dbus_inhibited: false,
+        locked: false,
+        sleep_release: None,
+        applied_outputs: HashSet::new(),
+        saved_state,
+        written_state: String::new(),
+        internal_actions: HashMap::new(),
+        finished: false,
+        manager: manager.clone(),
+    };
+    wm.apply_config(config, config_error);
+    if wm.config.idle.lock_before_sleep {
+        if let Some(system) = &wm.system_bus {
+            system.send(bus::SystemCommand::TakeSleepLock);
+        }
+    }
+    if !restarted {
+        autostart::run(&wm.config);
+    } else {
+        log!("restarted; windows keep their projects");
+    }
     while !wm.finished {
         let result = if let Some(deadline) = wm.next_deadline() {
             dispatch_until(&mut queue, &mut wm, &manager, deadline)
@@ -1870,11 +3308,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         };
         if let Err(error) = result {
             if wm.desktop.is_exiting() {
+                state::remove();
                 return Ok(());
             }
             return Err(error);
         }
     }
+    state::remove();
     connection.flush()?;
     Ok(())
 }
