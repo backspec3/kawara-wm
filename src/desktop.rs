@@ -80,6 +80,7 @@ pub enum Control {
     RunPower(PowerAction),
     Cancel,
     Launch(usize),
+    LaunchElsewhere(usize),
     Previous,
     Next,
     Quick(Kind),
@@ -370,6 +371,17 @@ impl KeyboardState {
         }
     }
 
+    fn shift_active(&self) -> bool {
+        // The state contains the effective modifiers received from Wayland.
+        unsafe {
+            (self.library.xkb_state_mod_name_is_active)(
+                self.state.as_ptr(),
+                c"Shift".as_ptr(),
+                xkb::xkb_state_component::XKB_STATE_MODS_EFFECTIVE,
+            ) > 0
+        }
+    }
+
     fn key(&self, code: u32) -> (u32, Option<char>) {
         let code = code.saturating_add(8);
         // XKB keycodes are offset from Wayland's evdev keycodes by eight.
@@ -561,9 +573,16 @@ impl Row {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct AppLocations {
+    pub here: bool,
+    pub elsewhere: Vec<usize>,
+}
+
 /// Data a popup draws from, borrowed from the desktop.
 struct Sources<'a> {
     apps: &'a [apps::App],
+    app_locations: &'a HashMap<String, AppLocations>,
     quick: Option<&'a Quick>,
     notifications: &'a Notifications,
     clipboard: &'a [String],
@@ -640,11 +659,35 @@ impl Menu {
                 .iter()
                 .map(|&index| {
                     let app = &sources.apps[index];
-                    Row::new(app.name.clone(), Control::Launch(index)).icon(Some(
+                    let row = Row::new(app.name.clone(), Control::Launch(index)).icon(Some(
                         app.icon
                             .clone()
                             .unwrap_or_else(|| "application-x-executable".into()),
-                    ))
+                    ));
+                    let Some(profile) = app.pwa_profile() else {
+                        return row;
+                    };
+                    let mut detail = format!("PWA · {}", profile.replace('_', " "));
+                    if let Some(locations) =
+                        app.id.as_ref().and_then(|id| sources.app_locations.get(id))
+                    {
+                        if locations.here {
+                            detail.push_str(tr(" · Here", " · 表示中"));
+                        }
+                        if !locations.elsewhere.is_empty() {
+                            let numbers = locations
+                                .elsewhere
+                                .iter()
+                                .map(|project| (project + 1).to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            detail.push_str(&format!(
+                                " · {} {numbers} · Shift+Enter",
+                                tr("Project", "プロジェクト")
+                            ));
+                        }
+                    }
+                    row.detail(detail)
                 })
                 .collect(),
             MenuKind::Quick(kind) => sources
@@ -919,6 +962,7 @@ pub struct Desktop {
     wallpaper_mode: WallpaperMode,
     wallpaper_revision: u64,
     apps: Vec<apps::App>,
+    app_locations: HashMap<String, AppLocations>,
     history: crate::launches::History,
     icons: HashMap<String, Option<Rgba>>,
     popup: Option<Popup>,
@@ -963,6 +1007,7 @@ impl Desktop {
             wallpaper_mode: WallpaperMode::Fill,
             wallpaper_revision: 0,
             apps: Vec::new(),
+            app_locations: HashMap::new(),
             history: crate::launches::History::load(),
             icons: HashMap::new(),
             popup: None,
@@ -1221,6 +1266,7 @@ impl Desktop {
             &mut self.popup,
             Sources {
                 apps: &self.apps,
+                app_locations: &self.app_locations,
                 quick: Some(&self.quick),
                 notifications: &self.notifications,
                 clipboard: &self.clipboard_view,
@@ -1242,6 +1288,7 @@ impl Desktop {
     fn sources(&self) -> Sources<'_> {
         Sources {
             apps: &self.apps,
+            app_locations: &self.app_locations,
             quick: Some(&self.quick),
             notifications: &self.notifications,
             clipboard: &self.clipboard_view,
@@ -1250,6 +1297,29 @@ impl Desktop {
             night_light: self.night_light,
             icons: &self.icons,
             game_mode: self.game_mode,
+        }
+    }
+
+    pub fn launcher_catalog(&self) -> Option<&[apps::App]> {
+        self.popup
+            .as_ref()
+            .filter(|popup| popup.kind == MenuKind::Apps)?;
+        Some(&self.apps)
+    }
+
+    pub fn launcher_app(&self, index: usize) -> Option<&apps::App> {
+        self.launcher_catalog()?;
+        self.popup
+            .as_ref()?
+            .results
+            .contains(&index)
+            .then(|| &self.apps[index])
+    }
+
+    pub fn set_app_locations(&mut self, locations: HashMap<String, AppLocations>) {
+        if self.app_locations != locations {
+            self.app_locations = locations;
+            self.refresh_popup();
         }
     }
 
@@ -1287,7 +1357,28 @@ impl Desktop {
         }
         self.close_menu();
         if kind == MenuKind::Apps {
-            self.apps = apps::catalog();
+            let catalog = apps::catalog();
+            let old_web_icons: HashSet<_> = self
+                .apps
+                .iter()
+                .filter(|app| app.pwa_profile().is_some())
+                .filter_map(|app| app.icon.as_deref())
+                .collect();
+            let mut new_web_icons = catalog
+                .iter()
+                .filter(|app| app.pwa_profile().is_some())
+                .filter_map(|app| app.icon.as_deref())
+                .filter(|icon| !old_web_icons.contains(icon))
+                .peekable();
+            if new_web_icons.peek().is_some() {
+                // Browser installs can add named icons while KawaraWM is running.
+                crate::icons::refresh();
+                for icon in new_web_icons {
+                    self.icons.remove(icon);
+                }
+            }
+            self.apps = catalog;
+            self.app_locations.clear();
         }
         if let MenuKind::Quick(kind) = kind {
             self.quick.watch(Some(kind));
@@ -1353,12 +1444,7 @@ impl Desktop {
             Control::Terminal | Control::Launch(_) => {
                 let result = match control {
                     Control::Launch(index) => {
-                        if !self.popup.as_ref().is_some_and(|popup| {
-                            popup.kind == MenuKind::Apps && popup.results.contains(&index)
-                        }) {
-                            return false;
-                        }
-                        let Some(app) = self.apps.get(index) else {
+                        let Some(app) = self.launcher_app(index) else {
                             return false;
                         };
                         let result = app.launch();
@@ -1570,6 +1656,7 @@ impl Desktop {
     ) -> io::Result<()> {
         let sources = Sources {
             apps: &self.apps,
+            app_locations: &self.app_locations,
             quick: Some(&self.quick),
             notifications: &self.notifications,
             clipboard: &self.clipboard_view,
@@ -1623,6 +1710,7 @@ impl Desktop {
         self.load_visible_icons();
         let sources = Sources {
             apps: &self.apps,
+            app_locations: &self.app_locations,
             quick: Some(&self.quick),
             notifications: &self.notifications,
             clipboard: &self.clipboard_view,
@@ -1783,9 +1871,11 @@ impl Desktop {
     }
 
     fn key(&mut self, id: &ObjectId, key: u32) -> Option<Control> {
-        let (sym, character) = self.input.get(id)?.keymap.as_ref()?.key(key);
+        let keymap = self.input.get(id)?.keymap.as_ref()?;
+        let (sym, character) = keymap.key(key);
         let sources = Sources {
             apps: &self.apps,
+            app_locations: &self.app_locations,
             quick: Some(&self.quick),
             notifications: &self.notifications,
             clipboard: &self.clipboard_view,
@@ -1820,9 +1910,18 @@ impl Desktop {
         match sym {
             keysyms::Escape => return Some(Control::Cancel),
             keysyms::Return | keysyms::KP_Enter => {
-                return selected
-                    .filter(|row| row.selectable() && row.style != RowStyle::Slider)
-                    .and_then(|row| row.control.clone());
+                let control = selected
+                    .filter(|row| row.selectable() && row.style != RowStyle::Slider)?
+                    .control
+                    .clone()?;
+                return Some(match control {
+                    Control::Launch(index)
+                        if keymap.shift_active() && self.apps[index].pwa_profile().is_some() =>
+                    {
+                        Control::LaunchElsewhere(index)
+                    }
+                    control => control,
+                });
             }
             keysyms::Left | keysyms::Right
                 if selected.is_some_and(|row| row.style == RowStyle::Slider) =>
@@ -2474,7 +2573,8 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             );
             text_end = tx - 8;
         }
-        if let Some(detail) = &row.detail {
+        let web_app = matches!(row.control, Some(Control::Launch(_))) && row.detail.is_some();
+        if let Some(detail) = row.detail.as_ref().filter(|_| !web_app) {
             let detail_width = paint::measure(font, detail, 11.0) as i32;
             image.text(
                 font,
@@ -2493,7 +2593,17 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             }
             text_x = x + 37;
         }
-        image.text(font, &row.label, (text_x, y + 21, text_end), 14.0, color);
+        let baseline = if web_app { 15 } else { 21 };
+        image.text(
+            font,
+            &row.label,
+            (text_x, y + baseline, text_end),
+            14.0,
+            color,
+        );
+        if let Some(detail) = row.detail.as_ref().filter(|_| web_app) {
+            image.text(font, detail, (text_x, y + 28, text_end), 11.0, MUTED);
+        }
     }
     for ((x, y, w, h), control) in popup.controls(sources) {
         let text = match control {
@@ -2675,6 +2785,14 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                     .and_then(|surface| wm.desktop.hit(&surface, location))
                     .and_then(|(control, output)| {
                         let mapped = match (button, control) {
+                            (BTN_RIGHT, Control::Launch(index))
+                                if wm
+                                    .desktop
+                                    .launcher_app(index)
+                                    .is_some_and(|app| app.pwa_profile().is_some()) =>
+                            {
+                                Control::LaunchElsewhere(index)
+                            }
                             (BTN_RIGHT, Control::Project(project)) => Control::SessionMenu(project),
                             (BTN_RIGHT, Control::Tray(index)) => Control::TrayMenu {
                                 key: tray_key(index)?,
@@ -2721,6 +2839,7 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                 if on_popup {
                     let sources = Sources {
                         apps: &wm.desktop.apps,
+                        app_locations: &wm.desktop.app_locations,
                         quick: Some(&wm.desktop.quick),
                         notifications: &wm.desktop.notifications,
                         clipboard: &wm.desktop.clipboard_view,
@@ -3125,6 +3244,7 @@ mod previews {
         for (kind, name, width) in kinds {
             let sources = Sources {
                 apps: &[],
+                app_locations: &HashMap::new(),
                 quick: None,
                 notifications: &notifications,
                 clipboard: &clipboard,

@@ -1,4 +1,4 @@
-use freedesktop_desktop_entry::{default_paths, DesktopEntry, Iter};
+use freedesktop_desktop_entry::{DesktopEntry, Iter};
 use std::{
     collections::HashSet,
     env,
@@ -15,9 +15,35 @@ pub struct App {
     /// The icon name or path from the desktop file.
     pub icon: Option<String>,
     window_class: Option<String>,
+    launcher_visible: bool,
     name_key: String,
     search: String,
     desktop_file: Option<PathBuf>,
+}
+
+/// Chromium's Linux desktop IDs encode both the web app and the browser profile.
+fn pwa_parts(id: &str) -> Option<(&str, &str)> {
+    let id = desktop_base(id);
+    let suffix = id.strip_prefix("chrome-").or_else(|| {
+        let (browser, suffix) = id.split_once(".chrome-")?;
+        (!browser.is_empty()).then_some(suffix)
+    })?;
+    let (app, profile) = suffix.split_once('-')?;
+    (app.len() == 32
+        && app.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+        && !profile.is_empty())
+    .then_some((app, profile))
+}
+
+fn desktop_base(id: &str) -> &str {
+    id.strip_suffix(".desktop").unwrap_or(id)
+}
+
+fn legacy_web_app_id(id: &str) -> Option<&str> {
+    desktop_base(id)
+        .trim_start_matches('_')
+        .strip_prefix("crx_")
+        .filter(|app| app.len() == 32 && app.bytes().all(|byte| (b'a'..=b'p').contains(&byte)))
 }
 
 pub fn executable(program: &OsStr) -> bool {
@@ -37,14 +63,6 @@ pub fn executable(program: &OsStr) -> bool {
 }
 
 pub fn catalog() -> Vec<App> {
-    entries(false)
-}
-
-pub fn session_catalog() -> Vec<App> {
-    entries(true)
-}
-
-fn entries(for_session: bool) -> Vec<App> {
     let mut ids = HashSet::new();
     let locales: &[&str] = if crate::locale::japanese() {
         &["ja_JP", "ja"]
@@ -53,25 +71,19 @@ fn entries(for_session: bool) -> Vec<App> {
     };
     let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "KawaraWM".into());
     let desktops: Vec<_> = desktops.split(':').collect();
-    let mut apps: Vec<_> = Iter::new(default_paths())
+    let paths = crate::icons::data_dirs()
+        .into_iter()
+        .map(|dir| dir.join("applications"));
+    let mut apps: Vec<_> = Iter::new(paths)
         .filter_map(|path| DesktopEntry::from_path(path, None::<&[&str]>).ok())
         .filter(|entry| ids.insert(entry.appid.clone()))
         .filter(|entry| {
             entry.type_() == Some("Application")
                 && !entry.hidden()
-                && (for_session || !entry.no_display())
                 && entry.exec().is_some()
                 && entry
                     .try_exec()
                     .is_none_or(|command| executable(OsStr::new(command)))
-                && (for_session
-                    || entry
-                        .only_show_in()
-                        .is_none_or(|names| names.iter().any(|name| desktops.contains(name))))
-                && (for_session
-                    || entry
-                        .not_show_in()
-                        .is_none_or(|names| names.iter().all(|name| !desktops.contains(name))))
         })
         .filter_map(|entry| {
             let name = entry.name(locales)?.into_owned();
@@ -84,11 +96,19 @@ fn entries(for_session: bool) -> Vec<App> {
                 .icon()
                 .map(str::to_owned)
                 .filter(|icon| !icon.is_empty());
+            let launcher_visible = !entry.no_display()
+                && entry
+                    .only_show_in()
+                    .is_none_or(|names| names.iter().any(|name| desktops.contains(name)))
+                && entry
+                    .not_show_in()
+                    .is_none_or(|names| names.iter().all(|name| !desktops.contains(name)));
             let id = entry.appid;
             let mut app = App::new(name, &keywords, Some(entry.path));
             app.id = Some(id);
             app.icon = icon;
             app.window_class = window_class;
+            app.launcher_visible = launcher_visible;
             Some(app)
         })
         .collect();
@@ -103,16 +123,26 @@ fn entries(for_session: bool) -> Vec<App> {
     apps
 }
 
+fn desktop_app<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
+    apps.iter()
+        .find(|app| app.id.as_deref() == Some(desktop_base(id)))
+}
+
 pub fn for_window<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
     use crate::session::same_app_id;
-    apps.iter()
+    if is_pwa_window_id(id) {
+        return desktop_app(apps, pwa_desktop_id(apps, id)?);
+    }
+    let mut ordinary = apps.iter().filter(|app| app.pwa_profile().is_none());
+    ordinary
+        .clone()
         .find(|app| {
             app.id
                 .as_deref()
                 .is_some_and(|app_id| same_app_id(app_id, id))
         })
         .or_else(|| {
-            apps.iter().find(|app| {
+            ordinary.find(|app| {
                 app.window_class
                     .as_deref()
                     .is_some_and(|class| same_app_id(class, id))
@@ -120,7 +150,90 @@ pub fn for_window<'a>(apps: &'a [App], id: &str) -> Option<&'a App> {
         })
 }
 
+fn is_pwa_window_id(id: &str) -> bool {
+    pwa_parts(id).is_some() || legacy_web_app_id(id).is_some()
+}
+
+pub fn pwa_desktop_id<'a>(apps: &'a [App], id: &'a str) -> Option<&'a str> {
+    let id = desktop_base(id);
+    if pwa_parts(id).is_some() {
+        if !id.starts_with("chrome-") {
+            return Some(id);
+        }
+        // Flextop prefixes the installed desktop entry, while Chromium can
+        // still advertise the unprefixed Wayland ID. The profile must match.
+        let mut matches = apps
+            .iter()
+            .filter_map(|app| app.id.as_deref())
+            .filter(|candidate| {
+                *candidate == id
+                    || candidate
+                        .split_once(".flextop.")
+                        .is_some_and(|(_, suffix)| suffix == id)
+            });
+        let matched = matches.next().unwrap_or(id);
+        return matches.next().is_none().then_some(matched);
+    }
+    let token = legacy_web_app_id(id)?;
+    // An older X11 class may omit the profile. Require a single registration.
+    let mut matches = apps
+        .iter()
+        .filter_map(|app| app.id.as_deref())
+        .filter(|candidate| pwa_parts(candidate).is_some_and(|(app, _)| app == token));
+    let matched = matches.next()?;
+    matches.next().is_none().then_some(matched)
+}
+
+fn saved_pwa_id(placement: &crate::session::Placement) -> Option<(&str, bool)> {
+    if let Some(id) = placement
+        .desktop_id
+        .as_deref()
+        .filter(|id| pwa_parts(id).is_some())
+    {
+        return Some((desktop_base(id), true));
+    }
+    placement
+        .app_id
+        .as_deref()
+        .filter(|id| is_pwa_window_id(id))
+        .map(|id| (id, false))
+}
+
+pub fn matches_placement(
+    apps: &[App],
+    placement: &crate::session::Placement,
+    candidate: Option<&str>,
+) -> bool {
+    if let Some((id, registered)) = saved_pwa_id(placement) {
+        let saved = if registered {
+            Some(id)
+        } else {
+            pwa_desktop_id(apps, id)
+        };
+        return saved
+            .zip(candidate.and_then(|id| pwa_desktop_id(apps, id)))
+            .is_some_and(|(left, right)| left == right);
+    }
+    placement.matches(candidate)
+}
+
 pub fn launch_session_app(apps: &[App], placement: &crate::session::Placement) -> io::Result<()> {
+    if let Some((saved, registered)) = saved_pwa_id(placement) {
+        let app = if registered {
+            desktop_app(apps, saved)
+        } else {
+            for_window(apps, saved)
+        };
+        return app
+            .ok_or_else(|| {
+                let message = crate::locale::text(
+                    "The installed web app or browser profile is unavailable",
+                    "インストール済みのウェブアプリまたはブラウザープロファイルが見つかりません",
+                );
+                io::Error::new(io::ErrorKind::NotFound, message)
+            })?
+            .launch();
+    }
     if let Some(app) = placement
         .desktop_id
         .as_deref()
@@ -161,7 +274,7 @@ pub fn search(apps: &[App], query: &str, history: &crate::launches::History) -> 
         .iter()
         .enumerate()
         .filter_map(|(index, app)| {
-            if !words.iter().all(|word| app.search.contains(word)) {
+            if !app.launcher_visible || !words.iter().all(|word| app.search.contains(word)) {
                 return None;
             }
             let rank = if app.name_key == query {
@@ -259,6 +372,13 @@ pub fn terminal_key() -> String {
 }
 
 impl App {
+    pub fn pwa_profile(&self) -> Option<&str> {
+        self.id
+            .as_deref()
+            .and_then(pwa_parts)
+            .map(|(_, profile)| profile)
+    }
+
     /// A stable key for the launch history.
     pub fn key(&self) -> String {
         self.id
@@ -274,6 +394,7 @@ impl App {
             id: None,
             icon: None,
             window_class: None,
+            launcher_visible: true,
             name_key,
             search,
             desktop_file,
@@ -292,8 +413,110 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{search, App};
-    use crate::launches::History;
+    use super::*;
+    use crate::{launches::History, session::Placement};
+
+    const TEST_WEB_APP: &str = "abcdefghijklmnopabcdefghijklmnop";
+
+    fn test_web_app(prefix: &str, profile: &str) -> App {
+        let mut app = App::new("Test web app".into(), "", None);
+        app.id = Some(format!("{prefix}chrome-{TEST_WEB_APP}-{profile}"));
+        app
+    }
+
+    #[test]
+    fn web_apps_are_identified_by_package_and_profile() {
+        let apps = [
+            test_web_app("", "Default"),
+            test_web_app("", "Profile_1"),
+            test_web_app("org.chromium.Chromium.", "Default"),
+        ];
+        for app in &apps {
+            let id = app.id.as_deref().unwrap();
+            assert_eq!(
+                for_window(&apps, &format!("{id}.desktop")).unwrap().id,
+                app.id
+            );
+        }
+        assert!(for_window(&apps, "org.chromium.Chromium").is_none());
+        assert!(for_window(&apps, &format!("chrome-{TEST_WEB_APP}-Profile_2")).is_none());
+    }
+
+    #[test]
+    fn bare_wayland_id_can_match_one_flextop_registration() {
+        let apps = [
+            test_web_app("com.google.Chrome.flextop.", "Default"),
+            test_web_app("com.google.Chrome.flextop.", "Profile_1"),
+            test_web_app("com.brave.Browser.flextop.", "Profile_1"),
+        ];
+        let default = format!("chrome-{TEST_WEB_APP}-Default");
+        let profile = format!("chrome-{TEST_WEB_APP}-Profile_1");
+        assert_eq!(for_window(&apps, &default).unwrap().id, apps[0].id);
+        assert!(for_window(&apps, &profile).is_none());
+        assert_eq!(
+            for_window(&apps, apps[2].id.as_deref().unwrap())
+                .unwrap()
+                .id,
+            apps[2].id
+        );
+        let placement = Placement {
+            app_id: Some(default.clone()),
+            desktop_id: apps[0].id.clone(),
+            monitor: None,
+            maximized: false,
+            fullscreen: false,
+        };
+        assert!(matches_placement(&apps, &placement, Some(&default)));
+        assert!(!matches_placement(&apps, &placement, Some(&profile)));
+    }
+
+    #[test]
+    fn legacy_web_app_class_requires_an_unambiguous_profile() {
+        let mut apps = [test_web_app("", "Default"), test_web_app("", "Profile_1")];
+        apps[1].launcher_visible = false;
+        let class = format!("crx_{TEST_WEB_APP}");
+        assert_eq!(for_window(&apps[..1], &class).unwrap().id, apps[0].id);
+        assert!(for_window(&apps, &class).is_none());
+        assert_eq!(search(&apps, "test web app", &History::default()), [0]);
+    }
+
+    #[test]
+    fn saved_web_app_never_matches_a_different_profile_or_normal_browser() {
+        let apps = [
+            test_web_app("", "Default"),
+            test_web_app("org.chromium.Chromium.", "Profile_1"),
+        ];
+        let legacy = format!("crx_{TEST_WEB_APP}");
+        let mut placement = Placement {
+            app_id: Some(legacy.clone()),
+            desktop_id: apps[1].id.clone(),
+            monitor: None,
+            maximized: false,
+            fullscreen: false,
+        };
+        assert!(matches_placement(&apps, &placement, apps[1].id.as_deref()));
+        assert!(matches_placement(&[], &placement, apps[1].id.as_deref()));
+        assert!(!matches_placement(&apps, &placement, apps[0].id.as_deref()));
+        assert!(!matches_placement(
+            &apps,
+            &placement,
+            Some("org.chromium.Chromium")
+        ));
+        assert!(!matches_placement(&apps, &placement, Some(&legacy)));
+        assert_eq!(
+            launch_session_app(&apps[..1], &placement)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+        );
+        placement.desktop_id = None;
+        assert!(matches_placement(
+            &apps[..1],
+            &placement,
+            apps[0].id.as_deref()
+        ));
+        assert!(!matches_placement(&apps, &placement, apps[0].id.as_deref()));
+    }
 
     #[test]
     fn matching_display_name_precedes_a_match_in_the_desktop_id() {

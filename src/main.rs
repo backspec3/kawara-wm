@@ -823,7 +823,7 @@ impl Wm {
                 "このプロジェクトに保存する窓がありません",
             )));
         }
-        let apps = apps::session_catalog();
+        let apps = apps::catalog();
         let focused = self.seats[seat].1.last_focus[project]
             .as_ref()
             .map(|id| self.family_root(id.clone()))
@@ -937,11 +937,11 @@ impl Wm {
             self.windows.get_mut(id).unwrap().slot = None;
         }
         let mut remaining = VecDeque::new();
+        let apps = apps::catalog();
         for (slot, placement) in saved.windows.iter().enumerate() {
-            if let Some(index) = available
-                .iter()
-                .position(|id| placement.matches(self.windows[id].app_id.as_deref()))
-            {
+            if let Some(index) = available.iter().position(|id| {
+                apps::matches_placement(&apps, placement, self.windows[id].app_id.as_deref())
+            }) {
                 let id = available.remove(index);
                 self.apply_placement(
                     &id,
@@ -959,11 +959,7 @@ impl Wm {
             project,
             seat: seat.clone(),
             session: saved,
-            apps: if remaining.is_empty() {
-                Vec::new()
-            } else {
-                apps::session_catalog()
-            },
+            apps,
             remaining,
             pending: None,
             skipped: 0,
@@ -1053,7 +1049,11 @@ impl Wm {
                     window.order >= pending.first_order
                         && window.slot.is_none()
                         && self.family_root((*id).clone()) == **id
-                        && placement.matches(window.app_id.as_deref())
+                        && apps::matches_placement(
+                            &restore.apps,
+                            placement,
+                            window.app_id.as_deref(),
+                        )
                 })
                 .min_by_key(|(_, window)| window.order)
                 .map(|(id, _)| id.clone());
@@ -1654,6 +1654,59 @@ impl Wm {
         }
     }
 
+    fn pwa_windows<'a>(
+        &'a self,
+        catalog: &'a [apps::App],
+    ) -> impl Iterator<Item = (&'a str, &'a ObjectId, usize)> + 'a {
+        self.stack.iter().rev().filter_map(move |id| {
+            let window = self.windows.get(id)?;
+            let desktop_id = apps::pwa_desktop_id(catalog, window.app_id.as_deref()?)?;
+            (window.mapped && window.output.is_some() && self.family_root(id.clone()) == *id)
+                .then_some((desktop_id, id, window.project))
+        })
+    }
+
+    fn update_launcher_locations(&mut self) {
+        let Some(catalog) = self.desktop.launcher_catalog() else {
+            return;
+        };
+        let mut locations = HashMap::<String, desktop::AppLocations>::new();
+        for (desktop_id, _, project) in self.pwa_windows(catalog) {
+            let location = locations.entry(desktop_id.to_owned()).or_default();
+            if project == self.active_project {
+                location.here = true;
+            } else if !location.elsewhere.contains(&project) {
+                location.elsewhere.push(project);
+            }
+        }
+        self.desktop.set_app_locations(locations);
+    }
+
+    fn focus_launcher_pwa(&mut self, seat: &ObjectId, index: usize, elsewhere: bool) -> bool {
+        let target = (|| {
+            let app = self.desktop.launcher_app(index)?;
+            app.pwa_profile()?;
+            let desktop_id = app.id.as_deref()?;
+            let catalog = self.desktop.launcher_catalog()?;
+            self.pwa_windows(catalog)
+                .find(|(id, _, project)| {
+                    *id == desktop_id && (*project != self.active_project) == elsewhere
+                })
+                .map(|(_, window, project)| (window.clone(), project))
+        })();
+        let Some((window, project)) = target else {
+            return false;
+        };
+        if elsewhere {
+            self.switch_project(project);
+        } else {
+            self.desktop.close_menu();
+        }
+        self.raise(&window);
+        self.focus(seat, Some(window));
+        true
+    }
+
     fn desktop_control(
         &mut self,
         seat: &ObjectId,
@@ -1662,6 +1715,10 @@ impl Wm {
         qh: &QueueHandle<Self>,
     ) {
         match control {
+            Control::Launch(index) if self.focus_launcher_pwa(seat, index, false) => {}
+            Control::LaunchElsewhere(index) => {
+                self.focus_launcher_pwa(seat, index, true);
+            }
             Control::Task(id) => {
                 if self.is_visible(&id) {
                     self.desktop.close_menu();
@@ -2920,6 +2977,7 @@ impl Wm {
                 }
             }
         }
+        self.update_launcher_locations();
         let panel = self.panel_state();
         let fullscreen_outputs = self
             .windows

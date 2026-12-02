@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     env, fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{OnceLock, RwLock},
 };
 
 /// Themes searched in order; hicolor is where applications install their icons.
@@ -34,16 +34,20 @@ pub fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(home) = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
     {
         dirs.push(home);
     }
-    let system = env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let system = env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
     dirs.extend(
         system
             .split(':')
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from),
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute()),
     );
     // Flatpak exports, in case the session did not add them to XDG_DATA_DIRS.
     if let Some(home) = env::var_os("HOME") {
@@ -118,9 +122,13 @@ fn build() -> Index {
     index
 }
 
-fn index() -> &'static Index {
-    static INDEX: OnceLock<Index> = OnceLock::new();
-    INDEX.get_or_init(build)
+static INDEX: OnceLock<RwLock<Index>> = OnceLock::new();
+
+pub fn refresh() {
+    if let Some(index) = INDEX.get() {
+        let updated = build();
+        *index.write().unwrap() = updated;
+    }
 }
 
 /// Orders candidates: earlier theme, then the smallest PNG at least `pixels` big, then a
@@ -200,7 +208,8 @@ pub fn find(name: &str, theme_path: Option<&str>, pixels: u32) -> Option<Rgba> {
             }
         }
     }
-    let candidates = index().by_name.get(name)?;
+    let index = INDEX.get_or_init(|| RwLock::new(build())).read().unwrap();
+    let candidates = index.by_name.get(name)?;
     let mut ordered: Vec<&Candidate> = candidates.iter().collect();
     // Try the best match first and fall back if a file cannot be decoded.
     if let Some(first) = best(candidates, pixels) {
