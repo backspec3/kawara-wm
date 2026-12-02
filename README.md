@@ -32,7 +32,7 @@ sudo ./scripts/install /usr/local # ログイン画面（GDM・SDDM など）に
 ./scripts/install --uninstall     # 削除
 ```
 
-`/usr/local` にインストールする場合は、先に自分のユーザーで `cargo build --release --locked` を実行してください。インストール後は TTY から `kawarawm-session` でも起動できます。
+`/usr/local` にインストールする場合は、先に自分のユーザーで `cargo build --release --locked` を実行してください。インストール後は TTY から `kawarawm-session` でも起動できます。ログイン画面から起動した場合は、ログインシェルの `PATH` を読み込むため、`~/.local/bin` や Homebrew にあるアプリも起動できます。
 
 ### Bazziteでネスト起動する場合
 

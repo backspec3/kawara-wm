@@ -32,6 +32,25 @@ case "$1" in
     *) usage ;;
 esac
 
+# A display manager starts the session without the user's login shell, so programs in
+# ~/.local/bin, Homebrew or Cargo would be missing from PATH and their launchers would fail.
+# Take PATH from the login shell as other desktops do, and keep the user's own bin
+# directories even when that fails.
+if [ "$mode" = --session ]; then
+    limit=
+    command -v timeout >/dev/null 2>&1 && limit='timeout 5'
+    login_path=$($limit "${SHELL:-/bin/sh}" -lc 'printf "\nKAWARAWM_PATH=%s\n" "$PATH"' \
+        </dev/null 2>/dev/null | sed -n 's/^KAWARAWM_PATH=//p' | tail -n 1) || login_path=
+    [ -n "$login_path" ] && PATH=$login_path
+    for directory in "$HOME/bin" "$HOME/.local/bin"; do
+        case ":$PATH:" in
+            *":$directory:"*) ;;
+            *) [ -d "$directory" ] && PATH="$directory:$PATH" ;;
+        esac
+    done
+    export PATH
+fi
+
 # A real login keeps the systemd user bus so that podman, systemctl --user, portals and the
 # keyring keep working. Nested sessions get a private bus so they do not fight the host
 # desktop over the notification and tray names.
