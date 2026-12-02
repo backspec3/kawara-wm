@@ -153,7 +153,7 @@ fn panel_buttons(
         take(126, Control::Clock, &mut buttons);
     }
     if state.battery.is_some() && width >= 600 {
-        take(58, Control::Power, &mut buttons);
+        take(66, Control::Power, &mut buttons);
     }
     if width >= QUICK_MIN_WIDTH {
         for kind in Kind::ALL.into_iter().rev() {
@@ -1972,7 +1972,7 @@ fn draw_battery(image: &mut paint::Canvas, font: &paint::Fonts, x: i32, y: i32, 
     image.text(
         font,
         &format!("{}%", battery.percent),
-        (bx + 27, 29, x + 58),
+        (bx + 27, 29, x + 66),
         11.0,
         color,
     );

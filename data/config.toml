@@ -59,7 +59,7 @@
 # temperature = 4000
 
 [commands]
-# lock = "swaylock -f -c 101927"
+# lock = "swaylock -c 101927"
 # polkit_agent = "auto"    # auto / none / コマンド
 # display_settings = "wdisplays"
 # screenshot_dir = "~/Pictures/Screenshots"

@@ -1,7 +1,12 @@
 //! Night light: warmer colors through wlr-gamma-control.
 
 use crate::Wm;
-use std::{collections::HashMap, fs::File, io::Write, os::fd::AsFd};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::Write,
+    os::fd::AsFd,
+};
 use wayland_client::{
     backend::ObjectId, globals::GlobalList, protocol::wl_output::WlOutput, Connection, Dispatch,
     QueueHandle,
@@ -20,6 +25,8 @@ struct Control {
 pub struct NightLight {
     manager: Option<ZwlrGammaControlManagerV1>,
     controls: HashMap<ObjectId, Control>,
+    /// Outputs that refused gamma control; they are not asked again.
+    failed: HashSet<ObjectId>,
     /// A manual override from the toggle, kept until the schedule next changes state.
     pub manual: Option<bool>,
     pub scheduled: bool,
@@ -67,6 +74,7 @@ impl NightLight {
         Self {
             manager: globals.bind(qh, 1..=1, ()).ok(),
             controls: HashMap::new(),
+            failed: HashSet::new(),
             manual: None,
             scheduled: false,
         }
@@ -99,7 +107,7 @@ impl NightLight {
         };
         self.controls
             .retain(|id, _| outputs.iter().any(|(known, _)| known == id));
-        for (id, output) in outputs {
+        for (id, output) in outputs.iter().filter(|(id, _)| !self.failed.contains(id)) {
             let control = self.controls.entry(id.clone()).or_insert_with(|| Control {
                 handle: manager.get_gamma_control(output, qh, id.clone()),
                 size: None,
@@ -151,7 +159,18 @@ impl Dispatch<ZwlrGammaControlV1, ObjectId> for Wm {
             zwlr_gamma_control_v1::Event::Failed => {
                 crate::log!("night light is not available for output {id}");
                 wm.night_light.controls.remove(id);
+                wm.night_light.failed.insert(id.clone());
                 handle.destroy();
+                if wm.night_light.active() {
+                    wm.desktop.notice(
+                        crate::locale::text(
+                            "This display does not support night light",
+                            "このディスプレイは夜間モードに対応していません",
+                        )
+                        .into(),
+                    );
+                    wm.request_manage();
+                }
             }
             _ => {}
         }

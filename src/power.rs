@@ -127,9 +127,9 @@ pub fn lock_command(configured: Option<&str>) -> Option<String> {
         return Some(command.to_owned());
     }
     [
-        ("swaylock", "swaylock -f -c 101927"),
-        ("waylock", "waylock -fork-on-lock -init-color 0x101927"),
-        ("gtklock", "gtklock -d"),
+        ("swaylock", "swaylock -c 101927"),
+        ("waylock", "waylock -init-color 0x101927"),
+        ("gtklock", "gtklock"),
     ]
     .into_iter()
     .find(|(program, _)| crate::apps::executable((*program).as_ref()))

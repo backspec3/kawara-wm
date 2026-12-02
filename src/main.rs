@@ -427,6 +427,7 @@ struct Wm {
     battery_deadline: Instant,
     dbus_inhibited: bool,
     locked: bool,
+    lock_started: Option<Instant>,
     sleep_release: Option<Instant>,
     applied_outputs: HashSet<String>,
     saved_state: Option<state::RuntimeState>,
@@ -586,6 +587,11 @@ impl Wm {
                 .set_capabilities(Capabilities::Maximize | Capabilities::Fullscreen);
             if root != id || window.output.is_none() {
                 window.handle.propose_dimensions(0, 0);
+            } else if window.floating {
+                // A window that starts floating keeps the initial Floating arrangement, so
+                // arrange_windows never configures it; propose its size here.
+                let (width, height) = window.floating_dimensions;
+                window.handle.propose_dimensions(width, height);
             }
             if fullscreen {
                 self.window_requests
@@ -1678,13 +1684,20 @@ impl Wm {
     }
 
     fn lock(&mut self) {
-        if self.locked {
+        // The locker needs a moment to lock; do not start a second one meanwhile.
+        let starting = self
+            .lock_started
+            .is_some_and(|started| started.elapsed() < Duration::from_secs(10));
+        if self.locked || starting {
             return;
         }
         self.desktop.close_menu();
         match power::lock_command(self.config.commands.lock.as_deref()) {
             Some(command) => {
+                log!("locking the screen with {command}");
+                self.lock_started = Some(Instant::now());
                 if let Err(error) = apps::spawn_shell(&command) {
+                    self.lock_started = None;
                     self.desktop.error(error);
                 }
             }
@@ -2569,7 +2582,7 @@ impl Wm {
                     locale::text("Screenshot saved", "スクリーンショットを保存しました").into(),
                     format!(
                         "{}\n{}",
-                        path.display(),
+                        path.file_name().unwrap_or_default().to_string_lossy(),
                         locale::text(
                             "Copied to the clipboard · click to open",
                             "クリップボードにもコピーしました · クリックで開きます"
@@ -2725,6 +2738,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
             }
             Event::SessionLocked => {
                 wm.locked = true;
+                wm.lock_started = None;
                 wm.desktop.close_menu();
                 if wm.sleep_release.is_some() {
                     wm.release_sleep();
@@ -3278,6 +3292,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         battery_deadline: Instant::now(),
         dbus_inhibited: false,
         locked: false,
+        lock_started: None,
         sleep_release: None,
         applied_outputs: HashSet::new(),
         saved_state,
