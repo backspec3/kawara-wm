@@ -1,14 +1,25 @@
 #!/bin/sh
+# Starts River with KawaraWM.
+#   --nested   inside an existing Wayland or X11 desktop
+#   --native   from a text console (TTY)
+#   --session  from a display manager (installed as kawarawm-session)
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+usage() {
+    printf 'Usage: %s --nested | --native | --session\n' "$0" >&2
+    exit 2
+}
+[ "$#" -eq 1 ] || usage
 
-case "${1:-}" in
+case "$1" in
     --nested)
         if [ -z "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
             printf '%s\n' 'Run --nested from an existing Wayland or X11 session.' >&2
             exit 2
         fi
+        # Developers usually watch the terminal when nesting.
+        export KAWARAWM_LOG="${KAWARAWM_LOG:-stderr}"
         ;;
     --native)
         if [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ]; then
@@ -16,16 +27,9 @@ case "${1:-}" in
             exit 2
         fi
         ;;
-    *)
-        printf 'Usage: %s --nested | --native\n' "$0" >&2
-        exit 2
-        ;;
+    --session) ;;
+    *) usage ;;
 esac
-
-if [ "$#" -ne 1 ]; then
-    printf 'Usage: %s --nested | --native\n' "$0" >&2
-    exit 2
-fi
 
 for program in river dbus-run-session dbus-update-activation-environment; do
     if ! command -v "$program" >/dev/null 2>&1; then
@@ -43,10 +47,22 @@ if [ ! -x "$wm" ]; then
     exit 1
 fi
 
-export XDG_CURRENT_DESKTOP=KawaraWM
+# Data files: the repository's data/ directory, or the installed share/kawarawm.
+data_dir=${KAWARAWM_DATA_DIR:-$project_dir/data}
+
+export XDG_CURRENT_DESKTOP=KawaraWM:wlroots
 export XDG_SESSION_DESKTOP=kawara-wm
 export XDG_SESSION_TYPE=wayland
 export KAWARAWM_EXECUTABLE="$wm"
+# Screen sharing and screenshots in apps go through xdg-desktop-portal-wlr.
+if [ -d "$data_dir/xdg" ]; then
+    export XDG_CONFIG_DIRS="$data_dir/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+fi
+# Programs started by KawaraWM behave better when they know they are on Wayland.
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
+export _JAVA_AWT_WM_NONREPARENTING=1
 
 if [ "${KAWARAWM_IME:-}" = fcitx5 ]; then
     if ! command -v fcitx5 >/dev/null 2>&1; then
@@ -90,7 +106,8 @@ if [ "${KAWARAWM_NO_XWAYLAND:-0}" -eq 1 ] || ! command -v Xwayland >/dev/null 2>
     export KAWARAWM_NO_XWAYLAND=1
 fi
 
-# D-Bus-activated apps need the display River assigned to this session.
+# River keeps every window while the window manager restarts, so a crash only costs a
+# moment. KawaraWM exits with status 0 when the session ends on purpose.
 exec dbus-run-session -- river "$@" -c '
     if [ "${KAWARAWM_NO_XWAYLAND:-0}" -eq 1 ]; then
         export DISPLAY=
@@ -99,6 +116,26 @@ exec dbus-run-session -- river "$@" -c '
         set -- GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS
         XDG_CONFIG_HOME="$KAWARAWM_IME_CONFIG" fcitx5 --disable=ibus &
     fi
-    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP LANG LC_ALL LC_MESSAGES LANGUAGE "$@" &&
-        exec "$KAWARAWM_EXECUTABLE"
+    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CONFIG_DIRS LANG LC_ALL LC_MESSAGES LANGUAGE MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM "$@"
+    systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_CONFIG_DIRS 2>/dev/null || true
+    crashes=0
+    while :; do
+        started=$(date +%s)
+        "$KAWARAWM_EXECUTABLE"
+        status=$?
+        [ "$status" -eq 0 ] && break
+        if [ $(( $(date +%s) - started )) -lt 15 ]; then
+            crashes=$((crashes + 1))
+        else
+            crashes=0
+        fi
+        echo "KawaraWM exited with status $status; restarting" >&2
+        if [ "$crashes" -ge 3 ]; then
+            echo "KawaraWM keeps crashing; ending the session" >&2
+            kill -TERM "$PPID"
+            break
+        fi
+        export KAWARAWM_RESTARTED=1
+        sleep 1
+    done
 '

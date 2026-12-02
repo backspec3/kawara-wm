@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=KawaraWM
+Comment=Project-oriented tiling desktop on River
+Comment[ja]=River で動くプロジェクト単位のタイル型デスクトップ
+Exec=kawarawm-session
+TryExec=kawarawm-session
+Type=Application
+DesktopNames=KawaraWM;wlroots

@@ -1,0 +1,60 @@
+#!/bin/sh
+# Installs KawaraWM.
+#   ./scripts/install                 # into ~/.local (no root needed)
+#   sudo ./scripts/install /usr/local # also makes the session appear in display managers
+#   ./scripts/install --uninstall [PREFIX]
+set -eu
+
+project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+uninstall=0
+if [ "${1:-}" = --uninstall ]; then
+    uninstall=1
+    shift
+fi
+prefix=${1:-$HOME/.local}
+bin="$prefix/bin"
+libexec="$prefix/libexec/kawarawm"
+share="$prefix/share/kawarawm"
+sessions="$prefix/share/wayland-sessions"
+
+if [ "$uninstall" = 1 ]; then
+    rm -f "$bin/kawara-wm" "$bin/kawarawm-session" "$sessions/kawarawm.desktop"
+    rm -rf "$libexec" "$share"
+    echo "Removed KawaraWM from $prefix"
+    exit 0
+fi
+
+if [ -n "${SUDO_USER:-}" ] && [ ! -x "$project_dir/target/release/kawara-wm" ]; then
+    echo "Build first as your user: cargo build --release --locked" >&2
+    exit 1
+fi
+if [ -z "${SUDO_USER:-}" ]; then
+    cargo build --release --locked --manifest-path "$project_dir/Cargo.toml"
+fi
+
+install -Dm755 "$project_dir/target/release/kawara-wm" "$bin/kawara-wm"
+install -Dm755 "$project_dir/scripts/start-desktop" "$libexec/start-desktop"
+install -Dm644 "$project_dir/data/config.toml" "$share/config.toml"
+install -Dm644 "$project_dir/data/xdg/xdg-desktop-portal/kawarawm-portals.conf" \
+    "$share/xdg/xdg-desktop-portal/kawarawm-portals.conf"
+cat > "$bin/kawarawm-session" <<SESSION
+#!/bin/sh
+export KAWARAWM_EXECUTABLE="$bin/kawara-wm"
+export KAWARAWM_DATA_DIR="$share"
+if [ -n "\${WAYLAND_DISPLAY:-}\${DISPLAY:-}" ]; then
+    exec "$libexec/start-desktop" --nested
+fi
+exec "$libexec/start-desktop" --session
+SESSION
+chmod 755 "$bin/kawarawm-session"
+sed "s|^Exec=.*|Exec=$bin/kawarawm-session|; s|^TryExec=.*|TryExec=$bin/kawarawm-session|" \
+    "$project_dir/data/kawarawm.desktop" > "$project_dir/target/kawarawm.desktop"
+install -Dm644 "$project_dir/target/kawarawm.desktop" "$sessions/kawarawm.desktop"
+
+echo "Installed KawaraWM into $prefix"
+echo "  Start from a TTY:         $bin/kawarawm-session"
+case $prefix in
+    /usr|/usr/local) echo "  Or choose KawaraWM on the login screen." ;;
+    *) echo "  Login screens only list sessions in /usr/share or /usr/local/share;"
+       echo "  run 'sudo ./scripts/install /usr/local' to add it there." ;;
+esac
