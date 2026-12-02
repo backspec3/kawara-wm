@@ -48,8 +48,44 @@ export XDG_SESSION_DESKTOP=kawara-wm
 export XDG_SESSION_TYPE=wayland
 export NEXTWM_EXECUTABLE="$wm"
 
+if [ "${NEXTWM_IME:-}" = fcitx5 ]; then
+    if ! command -v fcitx5 >/dev/null 2>&1; then
+        printf '%s\n' 'Required command is missing: fcitx5' >&2
+        exit 1
+    fi
+    export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx QT_IM_MODULES=fcitx XMODIFIERS=@im=fcitx
+    export NEXTWM_IME_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/kawarawm/ime"
+    if [ -z "${NEXTWM_TERMINAL:-}" ] && command -v ptyxis >/dev/null 2>&1; then
+        export NEXTWM_TERMINAL=ptyxis
+    fi
+    (
+        umask 077
+        mkdir -p "$NEXTWM_IME_CONFIG/fcitx5"
+        profile="$NEXTWM_IME_CONFIG/fcitx5/profile"
+        if [ ! -e "$profile" ]; then
+            layouts=${XKB_DEFAULT_LAYOUT:-us}
+            layout=${layouts%%,*}
+            cat > "$profile" <<EOF
+[Groups/0]
+Name=Default
+Default Layout=$layout
+DefaultIM=mozc
+
+[Groups/0/Items/0]
+Name=keyboard-$layout
+
+[Groups/0/Items/1]
+Name=mozc
+
+[GroupOrder]
+0=Default
+EOF
+        fi
+    )
+fi
+
 set --
-if ! command -v Xwayland >/dev/null 2>&1; then
+if [ "${NEXTWM_NO_XWAYLAND:-0}" -eq 1 ] || ! command -v Xwayland >/dev/null 2>&1; then
     set -- -no-xwayland
     export NEXTWM_NO_XWAYLAND=1
 fi
@@ -59,6 +95,10 @@ exec dbus-run-session -- river "$@" -c '
     if [ "${NEXTWM_NO_XWAYLAND:-0}" -eq 1 ]; then
         export DISPLAY=
     fi
-    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP &&
+    if [ "${NEXTWM_IME:-}" = fcitx5 ]; then
+        set -- GTK_IM_MODULE QT_IM_MODULE QT_IM_MODULES XMODIFIERS
+        XDG_CONFIG_HOME="$NEXTWM_IME_CONFIG" fcitx5 --disable=ibus &
+    fi
+    dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_SESSION_DESKTOP LANG LC_ALL LC_MESSAGES LANGUAGE "$@" &&
         exec "$NEXTWM_EXECUTABLE"
 '

@@ -1,5 +1,6 @@
 mod apps;
 mod desktop;
+mod locale;
 mod paint;
 mod protocol;
 mod quick;

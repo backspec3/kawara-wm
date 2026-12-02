@@ -1,4 +1,4 @@
-use crate::{apps, Wm};
+use crate::{apps, locale::text as tr, Wm};
 use std::{
     collections::HashSet,
     process::{Command, Stdio},
@@ -22,7 +22,7 @@ impl Kind {
         match self {
             Self::Wifi => "Wi-Fi",
             Self::Bluetooth => "Bluetooth",
-            Self::Audio => "Sound",
+            Self::Audio => tr("Sound", "音量"),
         }
     }
 
@@ -132,11 +132,13 @@ impl Quick {
             return error;
         }
         if self.pending == Some(kind) {
-            return "Applying…";
+            return tr("Applying…", "適用中…");
         }
         self.menus[kind.index()]
             .as_ref()
-            .map_or("Loading…", |menu| menu.message.as_str())
+            .map_or(tr("Loading…", "読み込み中…"), |menu| {
+                menu.message.as_str()
+            })
     }
 
     pub fn update(&mut self) -> bool {
@@ -334,7 +336,7 @@ fn wifi_entries(value: &str, saved: &HashSet<String>) -> Vec<Entry> {
             }
             let secure = !matches!(security.as_str(), "" | "--" | "OWE");
             let label = if active {
-                format!("✓  {ssid} · Connected")
+                format!("✓  {ssid} · {}", tr("Connected", "接続済み"))
             } else if secure {
                 format!("{ssid} · {security}")
             } else {
@@ -403,23 +405,39 @@ fn audio_outputs(value: &str) -> impl Iterator<Item = Entry> + '_ {
 
 fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
     let mut menu = Menu::default();
-    let (settings, label) = match kind {
-        Kind::Wifi => ("Network settings…", "Wi-Fi"),
-        Kind::Bluetooth => ("Pair a new device…", "Bluetooth"),
-        Kind::Audio => ("Open sound mixer…", "Audio"),
+    let (settings, unavailable) = match kind {
+        Kind::Wifi => (
+            tr("Network settings…", "ネットワーク設定…"),
+            tr("Wi-Fi unavailable", "Wi-Fi を利用できません"),
+        ),
+        Kind::Bluetooth => (
+            tr("Pair a new device…", "新しい機器をペアリング…"),
+            tr("Bluetooth unavailable", "Bluetooth を利用できません"),
+        ),
+        Kind::Audio => (
+            tr("Open sound mixer…", "音量ミキサーを開く…"),
+            tr("Audio unavailable", "音量を調整できません"),
+        ),
     };
     match kind {
         Kind::Wifi if status.wifi.is_some() => {
             let on = status.wifi == Some(true);
             menu.entries.push((
-                format!("Turn Wi-Fi {}", if on { "off" } else { "on" }),
+                if on {
+                    tr("Turn Wi-Fi off", "Wi-Fi をオフにする")
+                } else {
+                    tr("Turn Wi-Fi on", "Wi-Fi をオンにする")
+                }
+                .into(),
                 Operation::WifiPower(!on),
             ));
             menu.entries
                 .push((settings.into(), Operation::Settings(kind)));
             if on {
-                menu.entries
-                    .push(("Scan for networks".into(), Operation::Scan));
+                menu.entries.push((
+                    tr("Scan for networks", "ネットワークを検索").into(),
+                    Operation::Scan,
+                ));
                 let scan = if rescan { "yes" } else { "auto" };
                 match run(
                     8,
@@ -440,7 +458,11 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
                     Ok(value) => {
                         let networks = wifi_entries(&value, &saved_wifi());
                         if networks.is_empty() {
-                            menu.message = "No Wi-Fi networks found".into();
+                            menu.message = tr(
+                                "No Wi-Fi networks found",
+                                "Wi-Fi ネットワークが見つかりません",
+                            )
+                            .into();
                         }
                         menu.entries.extend(networks);
                     }
@@ -451,7 +473,12 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
         Kind::Bluetooth if status.bluetooth.is_some() => {
             let on = status.bluetooth == Some(true);
             menu.entries.push((
-                format!("Turn Bluetooth {}", if on { "off" } else { "on" }),
+                if on {
+                    tr("Turn Bluetooth off", "Bluetooth をオフにする")
+                } else {
+                    tr("Turn Bluetooth on", "Bluetooth をオンにする")
+                }
+                .into(),
                 Operation::BluetoothPower(!on),
             ));
             menu.entries
@@ -464,7 +491,11 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
                             devices(&connected).map(|(address, _)| address).collect();
                         for (address, name) in devices(&paired) {
                             let active = connected.contains(address);
-                            let action = if active { "Disconnect" } else { "Connect" };
+                            let action = if active {
+                                tr("Disconnect", "切断")
+                            } else {
+                                tr("Connect", "接続")
+                            };
                             menu.entries.push((
                                 format!("{name} · {action}"),
                                 Operation::BluetoothDevice {
@@ -474,7 +505,8 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
                             ));
                         }
                         if menu.entries.len() == 2 {
-                            menu.message = "No paired devices".into();
+                            menu.message =
+                                tr("No paired devices", "ペアリング済みの機器がありません").into();
                         }
                     }
                     (Err(error), _) | (_, Err(error)) => menu.message = error,
@@ -484,9 +516,14 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
         Kind::Audio if status.audio.is_some() => {
             let (_, muted) = status.audio.unwrap();
             menu.entries
-                .push(("Volume".into(), Operation::VolumeSlider));
+                .push((tr("Volume", "音量").into(), Operation::VolumeSlider));
             menu.entries.push((
-                (if muted { "Unmute" } else { "Mute" }).into(),
+                (if muted {
+                    tr("Unmute", "ミュート解除")
+                } else {
+                    tr("Mute", "ミュート")
+                })
+                .into(),
                 Operation::Mute,
             ));
             menu.entries
@@ -497,7 +534,7 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
             }
         }
         _ => {
-            menu.message = format!("{label} unavailable");
+            menu.message = unavailable.into();
             menu.entries
                 .push((settings.into(), Operation::Settings(kind)));
         }
@@ -584,7 +621,7 @@ mod tests {
             entries,
             [
                 (
-                    "✓  Office:East · Connected".into(),
+                    format!("✓  Office:East · {}", super::tr("Connected", "接続済み")),
                     Operation::ConnectWifi {
                         bssid: "00:11:22:33:44:AA".into(),
                         ask: false

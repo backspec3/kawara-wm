@@ -38,6 +38,22 @@ river -version
 ./scripts/start-desktop --nested
 ```
 
+### 日本語表示と入力
+
+日本語ロケールではパネルやメニューを日本語で表示し、翻訳があるアプリ名も日本語になります。日本語の文字を描画するには Noto Sans JP などの日本語フォントをインストールしてください。
+
+Fedora コンテナで Mozc による日本語入力を使う場合は、次のパッケージをインストールします。
+
+```sh
+sudo dnf install glibc-langpack-ja google-noto-sans-jp-fonts fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt6 ptyxis
+```
+
+```sh
+LC_ALL=ja_JP.UTF-8 NEXTWM_IME=fcitx5 ./scripts/start-desktop --nested
+```
+
+Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_CONFIG_HOME` が未設定の場合は `~/.config` を使います。**Ctrl＋Space** で Mozc を有効にすると、対応するアプリや Ptyxis の端末で日本語を入力できます。KawaraWM のアプリ検索欄はキーボードから直接文字を受け取ります。
+
 ## 操作
 
 | 操作 | 動作 |

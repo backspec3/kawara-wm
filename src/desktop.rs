@@ -1,10 +1,11 @@
 use crate::{
-    apps, paint,
+    apps,
+    locale::text as tr,
+    paint,
     protocol::window_management,
     quick::{Kind, Operation, Quick, Status},
     Action, Output, Point, SessionAction, Wm, PROJECT_COUNT,
 };
-use fontdue::Font;
 use std::{
     collections::{HashMap, HashSet},
     error::Error,
@@ -352,10 +353,16 @@ enum MenuKind {
     Session(usize),
 }
 
-const SESSION_ACTIONS: [(SessionAction, &str); 3] = [
-    (SessionAction::Save, "Save layout"),
-    (SessionAction::Restore, "Restore saved project"),
-    (SessionAction::Close, "Save and close windows"),
+const SESSION_ACTIONS: [(SessionAction, (&str, &str)); 3] = [
+    (SessionAction::Save, ("Save layout", "配置を保存")),
+    (
+        SessionAction::Restore,
+        ("Restore saved project", "保存したプロジェクトを復元"),
+    ),
+    (
+        SessionAction::Close,
+        ("Save and close windows", "保存してウィンドウを閉じる"),
+    ),
 ];
 
 struct Popup {
@@ -458,7 +465,7 @@ pub struct Desktop {
     shm: wl_shm::WlShm,
     viewporter: wp_viewporter::WpViewporter,
     cursor_manager: Option<wp_cursor_shape_manager_v1::WpCursorShapeManagerV1>,
-    font: Font,
+    font: paint::Fonts,
     screens: HashMap<ObjectId, Screen>,
     input: HashMap<ObjectId, Input>,
     wallpaper: paint::Canvas,
@@ -971,7 +978,7 @@ impl Desktop {
 }
 
 fn draw_panel(
-    font: &Font,
+    font: &paint::Fonts,
     width: i32,
     can_exit: bool,
     state: &PanelState,
@@ -989,7 +996,7 @@ fn draw_panel(
                 for (dx, dy) in [(0, 0), (5, 0), (0, 5), (5, 5)] {
                     image.rect((x + 10 + dx, y + 12 + dy, 3, 3), ACCENT);
                 }
-                image.text(font, "Apps", (x + 25, 30, x + w), 13.0, INK);
+                image.text(font, tr("Apps", "アプリ"), (x + 23, 30, x + w), 13.0, INK);
             }
             Control::Terminal => {
                 image.rounded((x, y, w, h), 7, BUTTON);
@@ -1018,7 +1025,13 @@ fn draw_panel(
             }
             Control::Cycle => {
                 image.rounded((x, y, w, h), 7, BUTTON);
-                image.text(font, "Windows", (x + 10, 30, x + w), 13.0, INK);
+                image.text(
+                    font,
+                    tr("Windows", "ウィンドウ"),
+                    (x + 7, 30, x + w),
+                    13.0,
+                    INK,
+                );
                 title_start = x + w + 14;
             }
             Control::Exit => image.text(font, "×", (x + 7, 31, x + w), 19.0, MUTED),
@@ -1054,7 +1067,7 @@ fn draw_panel(
 
 fn draw_indicator(
     image: &mut paint::Canvas,
-    font: &Font,
+    font: &paint::Fonts,
     x: i32,
     y: i32,
     kind: Kind,
@@ -1125,15 +1138,29 @@ fn volume_at(width: i32, x: i32) -> u8 {
     ((x - left).clamp(0, track) * 100 / track) as u8
 }
 
-fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> paint::Canvas {
+fn draw_popup(
+    font: &paint::Fonts,
+    apps: &[apps::App],
+    popup: &Popup,
+    quick: &Quick,
+) -> paint::Canvas {
     let (width, height) = popup.size;
     let mut image = paint::Canvas::new(width, height, 2, MENU);
     image.rect((0, 0, width, 2), ACCENT);
     if popup.kind == MenuKind::Exit {
-        image.text(font, "End this session?", (16, 34, width - 16), 19.0, INK);
         image.text(
             font,
-            "Open applications will close.",
+            tr("End this session?", "セッションを終了しますか？"),
+            (16, 34, width - 16),
+            19.0,
+            INK,
+        );
+        image.text(
+            font,
+            tr(
+                "Open applications will close.",
+                "開いているアプリが閉じます。",
+            ),
             (16, 66, width - 16),
             14.0,
             MUTED,
@@ -1144,16 +1171,22 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> 
     } else if let MenuKind::Session(project) = popup.kind {
         image.text(
             font,
-            &format!("Project {}", project + 1),
+            &format!("{} {}", tr("Project", "プロジェクト"), project + 1),
             (16, 32, width - 52),
             19.0,
             INK,
         );
     } else {
-        image.text(font, "Applications", (14, 31, width - 52), 18.0, INK);
+        image.text(
+            font,
+            tr("Applications", "アプリケーション"),
+            (14, 31, width - 52),
+            18.0,
+            INK,
+        );
         image.rounded((10, 42, width - 20, 28), 6, PANEL);
         let (text, color) = if popup.query.is_empty() {
-            ("Search apps", MUTED)
+            (tr("Search apps", "アプリを検索"), MUTED)
         } else {
             (popup.query.as_str(), INK)
         };
@@ -1161,7 +1194,7 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> 
         if popup.results.is_empty() {
             image.text(
                 font,
-                "No matching applications",
+                tr("No matching applications", "一致するアプリがありません"),
                 (17, 105, width - 14),
                 14.0,
                 MUTED,
@@ -1178,7 +1211,7 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> 
                     .find(|(_, (known, _))| action == *known)
                     .unwrap();
                 (
-                    *text,
+                    tr(text.0, text.1),
                     if popup.selected == index {
                         0x345664
                     } else {
@@ -1229,7 +1262,7 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> 
                 if selected { 0x345664 } else { BUTTON },
             ),
             Control::Cancel if popup.kind == MenuKind::Exit => (
-                "Cancel",
+                tr("Cancel", "キャンセル"),
                 if popup.selected == 0 {
                     0x345664
                 } else {
@@ -1238,15 +1271,15 @@ fn draw_popup(font: &Font, apps: &[apps::App], popup: &Popup, quick: &Quick) -> 
             ),
             Control::Cancel => ("×", BUTTON),
             Control::ConfirmExit => (
-                "End session",
+                tr("End session", "終了する"),
                 if popup.selected == 1 {
                     0x995562
                 } else {
                     0x79414b
                 },
             ),
-            Control::Previous => ("Previous", BUTTON),
-            Control::Next => ("Next", BUTTON),
+            Control::Previous => (tr("Previous", "前へ"), BUTTON),
+            Control::Next => (tr("Next", "次へ"), BUTTON),
             _ => continue,
         };
         image.rounded((x, y, w, h), 6, background);

@@ -44,6 +44,11 @@ pub fn session_catalog() -> Vec<App> {
 
 fn entries(for_session: bool) -> Vec<App> {
     let mut ids = HashSet::new();
+    let locales: &[&str] = if crate::locale::japanese() {
+        &["ja_JP", "ja"]
+    } else {
+        &[]
+    };
     let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "KawaraWM".into());
     let desktops: Vec<_> = desktops.split(':').collect();
     let mut apps: Vec<_> = Iter::new(default_paths())
@@ -67,9 +72,11 @@ fn entries(for_session: bool) -> Vec<App> {
                         .is_none_or(|names| names.iter().all(|name| !desktops.contains(name))))
         })
         .filter_map(|entry| {
-            let name = entry.name::<&str>(&[])?.into_owned();
-            let generic = entry.generic_name::<&str>(&[]).unwrap_or_default();
-            let keywords = format!("{generic} {}", entry.appid);
+            let name = entry.name(locales)?.into_owned();
+            let generic = entry.generic_name(locales).unwrap_or_default();
+            let default_name = entry.desktop_entry("Name").unwrap_or_default();
+            let default_generic = entry.desktop_entry("GenericName").unwrap_or_default();
+            let keywords = format!("{generic} {default_name} {default_generic} {}", entry.appid);
             let window_class = entry.startup_wm_class().map(str::to_owned);
             let id = entry.appid;
             let mut app = App::new(name, &keywords, Some(entry.path));
@@ -79,7 +86,14 @@ fn entries(for_session: bool) -> Vec<App> {
         })
         .collect();
     apps.sort_by(|a, b| a.name_key.cmp(&b.name_key));
-    apps.insert(0, App::new("Terminal".into(), "shell console", None));
+    apps.insert(
+        0,
+        App::new(
+            crate::locale::text("Terminal", "端末").into(),
+            "terminal shell console",
+            None,
+        ),
+    );
     apps
 }
 

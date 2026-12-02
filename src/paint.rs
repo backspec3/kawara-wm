@@ -1,32 +1,58 @@
 use fontdue::{Font, FontSettings};
-use std::{env, fs, process::Command};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub type Color = u32;
 
-pub fn load_font() -> Result<Font, String> {
-    let (path, collection_index): (std::path::PathBuf, u32) =
-        if let Some(path) = env::var_os("NEXTWM_FONT") {
-            (path.into(), 0)
+pub struct Fonts {
+    primary: Font,
+    fallback: Option<Font>,
+}
+
+pub fn load_font() -> Result<Fonts, String> {
+    let japanese = match_font("Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja:charset=3042").ok();
+    let custom = env::var_os("NEXTWM_FONT").map(|path| (PathBuf::from(path), 0));
+    let primary = match custom {
+        Some(font) => font,
+        None => match_font(if crate::locale::japanese() {
+            "Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja"
         } else {
-            let result = Command::new("fc-match")
-                .args(["-f", "%{file}\n%{index}\n", "sans-serif"])
-                .output()
-                .map_err(|error| format!("could not run fc-match: {error}"))?;
-            let output = String::from_utf8_lossy(&result.stdout);
-            let mut lines = output.lines();
-            let path = lines
-                .next()
-                .filter(|path| !path.is_empty())
-                .ok_or("no sans-serif font found")?;
-            (
-                path.into(),
-                lines
-                    .next()
-                    .and_then(|index| index.parse().ok())
-                    .unwrap_or(0),
-            )
-        };
-    let bytes = fs::read(&path).map_err(|error| format!("could not read font: {error}"))?;
+            "sans-serif"
+        })?,
+    };
+    let fallback = japanese
+        .filter(|font| *font != primary)
+        .and_then(|(path, index)| load_face(&path, index).ok())
+        .filter(|font| font.has_glyph('あ'));
+    Ok(Fonts {
+        primary: load_face(&primary.0, primary.1)?,
+        fallback,
+    })
+}
+
+fn match_font(pattern: &str) -> Result<(PathBuf, u32), String> {
+    let result = Command::new("fc-match")
+        .args(["-f", "%{file}\n%{index}\n", pattern])
+        .output()
+        .map_err(|error| format!("could not run fc-match: {error}"))?;
+    let output = String::from_utf8_lossy(&result.stdout);
+    let mut lines = output.lines();
+    let path = lines
+        .next()
+        .filter(|path| !path.is_empty())
+        .ok_or("no matching font found")?;
+    let index = lines
+        .next()
+        .and_then(|index| index.parse::<u32>().ok())
+        .unwrap_or(0);
+    Ok((path.into(), index & 0xffff))
+}
+
+fn load_face(path: &Path, collection_index: u32) -> Result<Font, String> {
+    let bytes = fs::read(path).map_err(|error| format!("could not read font: {error}"))?;
     Font::from_bytes(
         bytes,
         FontSettings {
@@ -99,7 +125,7 @@ impl Canvas {
 
     pub fn text(
         &mut self,
-        font: &Font,
+        fonts: &Fonts,
         text: &str,
         (x, baseline, limit): (i32, i32, i32),
         size: f32,
@@ -110,6 +136,11 @@ impl Canvas {
         let limit = (limit * self.scale) as f32;
         let size = size * self.scale as f32;
         for c in text.chars().filter(|c| !c.is_control()) {
+            let font = fonts
+                .fallback
+                .as_ref()
+                .filter(|font| !fonts.primary.has_glyph(c) && font.has_glyph(c))
+                .unwrap_or(&fonts.primary);
             let (metrics, bitmap) = font.rasterize(c, size);
             if x + metrics.advance_width > limit {
                 break;
