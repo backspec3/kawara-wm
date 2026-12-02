@@ -86,6 +86,8 @@ pub enum Control {
     Quick(Kind),
     Setting(Operation),
     Task(ObjectId),
+    TaskMenu(ObjectId),
+    TaskCommand(ObjectId, TaskAction),
     TaskClose(ObjectId),
     Layout,
     KeyboardLayout,
@@ -122,11 +124,23 @@ pub enum Control {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TaskAction {
+    Maximize,
+    Float,
+    ChooseProject,
+    Move(usize),
+    Back,
+    Close,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Task {
     pub id: ObjectId,
     pub label: String,
     pub focused: bool,
+    pub maximized: bool,
+    pub floating: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -505,6 +519,11 @@ enum MenuKind {
     Confirm(Confirm),
     Quick(Kind),
     Session(usize),
+    Task {
+        task: Task,
+        project: usize,
+        choose_project: bool,
+    },
     Clipboard,
     Notifications,
     TrayMenu(String),
@@ -709,6 +728,51 @@ impl Menu {
                     Row::new(tr(en, ja), Control::SessionCommand(*project, *action))
                 })
                 .collect(),
+            MenuKind::Task {
+                task,
+                project,
+                choose_project,
+            } => {
+                let row =
+                    |label, action| Row::new(label, Control::TaskCommand(task.id.clone(), action));
+                if *choose_project {
+                    let back = row(tr("Back", "戻る"), TaskAction::Back);
+                    return std::iter::once(back)
+                        .chain((0..PROJECT_COUNT).filter(|target| target != project).map(
+                            |target| {
+                                let number = target + 1;
+                                Row::new(
+                                    format!("{} {number}", tr("Project", "プロジェクト")),
+                                    Control::TaskCommand(task.id.clone(), TaskAction::Move(target)),
+                                )
+                            },
+                        ))
+                        .collect();
+                }
+                vec![
+                    row(
+                        if task.maximized {
+                            tr("Restore size", "元に戻す")
+                        } else {
+                            tr("Maximize", "最大化")
+                        },
+                        TaskAction::Maximize,
+                    ),
+                    row(
+                        if task.floating {
+                            tr("Return to tiles", "タイルに戻す")
+                        } else {
+                            tr("Float", "浮かせる")
+                        },
+                        TaskAction::Float,
+                    ),
+                    row(
+                        tr("Move to project…", "別のプロジェクトへ移動…"),
+                        TaskAction::ChooseProject,
+                    ),
+                    row(tr("Close", "閉じる"), TaskAction::Close).style(RowStyle::Danger),
+                ]
+            }
             MenuKind::Power => {
                 let mut rows = vec![
                     Row::new(
@@ -1323,6 +1387,23 @@ impl Desktop {
         }
     }
 
+    pub fn task_menu_page(&mut self, id: &ObjectId, choose: bool) {
+        if let Some(popup) = &mut self.popup {
+            if let MenuKind::Task {
+                task,
+                choose_project,
+                ..
+            } = &mut popup.kind
+            {
+                if &task.id == id {
+                    *choose_project = choose;
+                    popup.selected = 0;
+                    popup.dirty = true;
+                }
+            }
+        }
+    }
+
     pub fn refresh_popup(&mut self) {
         if let Some(popup) = &mut self.popup {
             popup.dirty = true;
@@ -1386,6 +1467,11 @@ impl Desktop {
         if kind == MenuKind::Notifications {
             self.notifications.mark_read();
         }
+        let results = if kind == MenuKind::Apps {
+            apps::search(&self.apps, "", &self.history)
+        } else {
+            Vec::new()
+        };
         let layer = Layer::new(&self.compositor, &self.manager, qh, 2);
         let mut popup = Popup {
             layer,
@@ -1395,7 +1481,7 @@ impl Desktop {
                 kind,
                 anchor,
                 query: String::new(),
-                results: apps::search(&self.apps, "", &self.history),
+                results,
                 selected: 0,
                 dirty: true,
                 size: (0, 0),
@@ -1425,6 +1511,18 @@ impl Desktop {
             Control::AskGameMode => Some(MenuKind::Confirm(Confirm::GameMode)),
             Control::Quick(kind) => Some(MenuKind::Quick(*kind)),
             Control::SessionMenu(project) => Some(MenuKind::Session(*project)),
+            Control::TaskMenu(id) => output
+                .as_ref()
+                .and_then(|output| self.screens.get(output))
+                .and_then(|screen| screen.drawn.as_ref())
+                .and_then(|drawn| {
+                    let task = drawn.state.tasks.iter().find(|task| &task.id == id)?;
+                    Some(MenuKind::Task {
+                        task: task.clone(),
+                        project: drawn.state.active,
+                        choose_project: false,
+                    })
+                }),
             Control::Clock | Control::Notifications => Some(MenuKind::Notifications),
             Control::Clipboard => Some(MenuKind::Clipboard),
             Control::TrayMenu { key } => Some(MenuKind::TrayMenu(key.clone())),
@@ -1518,6 +1616,10 @@ impl Desktop {
         };
         match kind {
             MenuKind::Session(project) => find(&|c| *c == Control::Project(*project)).unwrap_or(10),
+            MenuKind::Task { task, .. } => {
+                find(&|control| matches!(control, Control::Task(id) if *id == task.id))
+                    .unwrap_or(10)
+            }
             MenuKind::TrayMenu(key) => {
                 let index = visible_tray(&self.tray).position(|item| &item.key == key);
                 index
@@ -1615,6 +1717,22 @@ impl Desktop {
                 screen.drawn = Some(drawn);
             }
         }
+        if let Some(popup) = &mut self.popup {
+            if let MenuKind::Task { task, project, .. } = &mut popup.kind {
+                match state
+                    .tasks
+                    .iter()
+                    .find(|current| current.id == task.id && state.active == *project)
+                {
+                    Some(current) if current != task => {
+                        *task = current.clone();
+                        popup.dirty = true;
+                    }
+                    None => self.close_menu(),
+                    _ => {}
+                }
+            }
+        }
         self.render_popup(outputs, qh)?;
         self.render_toasts(outputs, toast_output, qh)?;
         Ok(())
@@ -1679,7 +1797,7 @@ impl Desktop {
             _ => popup.header() + rows.clamp(1, 9) as i32 * ROW + if rows > 9 { 48 } else { 14 },
         };
         let max_width = match popup.kind {
-            MenuKind::Session(_) | MenuKind::Power => 280,
+            MenuKind::Session(_) | MenuKind::Task { .. } | MenuKind::Power => 280,
             MenuKind::Confirm(_) => 360,
             _ => 420,
         };
@@ -1908,7 +2026,16 @@ impl Desktop {
         let rows = popup.rows(&sources);
         let selected = rows.get(popup.selected);
         match sym {
-            keysyms::Escape => return Some(Control::Cancel),
+            keysyms::Escape => {
+                return Some(match &popup.kind {
+                    MenuKind::Task {
+                        task,
+                        choose_project: true,
+                        ..
+                    } => Control::TaskCommand(task.id.clone(), TaskAction::Back),
+                    _ => Control::Cancel,
+                });
+            }
             keysyms::Return | keysyms::KP_Enter => {
                 let control = selected
                     .filter(|row| row.selectable() && row.style != RowStyle::Slider)?
@@ -2460,6 +2587,18 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 INK,
             );
         }
+        MenuKind::Task {
+            task,
+            choose_project,
+            ..
+        } => {
+            let title = if *choose_project {
+                tr("Move to project", "移動先のプロジェクト")
+            } else {
+                &task.label
+            };
+            image.text(font, title, (16, 32, title_end), 19.0, INK);
+        }
         MenuKind::Power => {
             image.text(font, tr("Power", "電源"), (16, 32, title_end), 19.0, INK);
         }
@@ -2802,6 +2941,7 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                                 x: global.0,
                                 y: global.1,
                             },
+                            (BTN_RIGHT, Control::Task(task)) => Control::TaskMenu(task),
                             (BTN_MIDDLE, Control::Task(task)) => Control::TaskClose(task),
                             (BTN_MIDDLE, Control::NotificationAction(id, _)) => {
                                 Control::NotificationClose(id)
@@ -3019,6 +3159,8 @@ mod tests {
                     id: ObjectId::null(),
                     label: format!("task {index}"),
                     focused: index == 0,
+                    maximized: false,
+                    floating: false,
                 })
                 .collect(),
             clock: "12:00".into(),
@@ -3094,11 +3236,15 @@ mod previews {
                     id: ObjectId::null(),
                     label: "README.md — Visual Studio Code".into(),
                     focused: true,
+                    maximized: false,
+                    floating: false,
                 },
                 Task {
                     id: ObjectId::null(),
                     label: "~ : foot".into(),
                     focused: false,
+                    maximized: false,
+                    floating: false,
                 },
             ],
             clock: LocalTime::now().panel(false),

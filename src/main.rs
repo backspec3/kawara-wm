@@ -1405,6 +1405,35 @@ impl Wm {
         }
     }
 
+    fn toggle_maximize(&mut self, id: ObjectId) {
+        let maximized = self.windows[&id].maximized;
+        self.window_requests
+            .push((id, WindowRequest::Maximize(!maximized)));
+    }
+
+    fn toggle_floating(&mut self, root: &ObjectId) {
+        let window = self.windows.get_mut(root).unwrap();
+        window.floating = !window.floating;
+        window.positioned = false;
+        if window.floating {
+            let (width, height) = window.dimensions;
+            window.floating_dimensions = ((width * 3 / 4).max(320), (height * 3 / 4).max(240));
+        }
+        self.raise(root);
+    }
+
+    fn send_window_to_project(&mut self, id: &ObjectId, project: usize) {
+        if project >= PROJECT_COUNT || self.windows[id].project == project {
+            return;
+        }
+        for member in self.family(id) {
+            let window = self.windows.get_mut(&member).unwrap();
+            window.project = project;
+            window.slot = None;
+        }
+        self.restore_focus();
+    }
+
     fn apply_actions(&mut self, qh: &QueueHandle<Self>) {
         for (seat, action) in std::mem::take(&mut self.pending_actions) {
             if !self.seats.contains_key(&seat) {
@@ -1447,30 +1476,24 @@ impl Wm {
                     self.focus(seat, Some(id));
                 }
             }
-            Action::ToggleMaximize | Action::ToggleFullscreen if !self.desktop.is_menu_open() => {
+            Action::ToggleMaximize if !self.desktop.is_menu_open() => {
                 if let Some(id) = focused_visible {
-                    let window = &self.windows[&id];
-                    let request = match action {
-                        Action::ToggleFullscreen if window.fullscreen => {
-                            WindowRequest::Unfullscreen
-                        }
-                        Action::ToggleFullscreen => WindowRequest::Fullscreen(None),
-                        _ => WindowRequest::Maximize(!window.maximized),
+                    self.toggle_maximize(id);
+                }
+            }
+            Action::ToggleFullscreen if !self.desktop.is_menu_open() => {
+                if let Some(id) = focused_visible {
+                    let request = if self.windows[&id].fullscreen {
+                        WindowRequest::Unfullscreen
+                    } else {
+                        WindowRequest::Fullscreen(None)
                     };
                     self.window_requests.push((id, request));
                 }
             }
             Action::ToggleFloating if !self.desktop.is_menu_open() => {
                 if let Some(root) = self.focused_root(seat) {
-                    let window = self.windows.get_mut(&root).unwrap();
-                    window.floating = !window.floating;
-                    window.positioned = false;
-                    if window.floating {
-                        let (width, height) = window.dimensions;
-                        window.floating_dimensions =
-                            ((width * 3 / 4).max(320), (height * 3 / 4).max(240));
-                    }
-                    self.raise(&root);
+                    self.toggle_floating(&root);
                 }
             }
             Action::CloseFocused if !self.desktop.is_menu_open() => {
@@ -1481,14 +1504,9 @@ impl Wm {
             Action::ProjectSession(action) => {
                 self.project_session(seat, self.active_project, action);
             }
-            Action::SendToProject(project) if project != self.active_project => {
+            Action::SendToProject(project) => {
                 if let Some(id) = focused_visible {
-                    for member in self.family(&id) {
-                        let window = self.windows.get_mut(&member).unwrap();
-                        window.project = project;
-                        window.slot = None;
-                    }
-                    self.restore_focus();
+                    self.send_window_to_project(&id, project);
                 }
             }
             Action::NextOutput if self.outputs.len() > 1 => {
@@ -1724,6 +1742,24 @@ impl Wm {
                     self.desktop.close_menu();
                     self.raise(&id);
                     self.focus(seat, Some(id));
+                }
+            }
+            Control::TaskCommand(id, action) => {
+                use desktop::TaskAction;
+                if !self.is_visible(&id) {
+                    self.desktop.close_menu();
+                    return;
+                }
+                if !matches!(action, TaskAction::ChooseProject | TaskAction::Back) {
+                    self.desktop.close_menu();
+                }
+                match action {
+                    TaskAction::ChooseProject => self.desktop.task_menu_page(&id, true),
+                    TaskAction::Back => self.desktop.task_menu_page(&id, false),
+                    TaskAction::Maximize => self.toggle_maximize(id),
+                    TaskAction::Float => self.toggle_floating(&id),
+                    TaskAction::Move(project) => self.send_window_to_project(&id, project),
+                    TaskAction::Close => self.windows[&id].handle.close(),
                 }
             }
             Control::TaskClose(id) => {
@@ -2813,6 +2849,8 @@ impl Wm {
                 };
                 Task {
                     focused: focused.contains(&id),
+                    maximized: window.maximized,
+                    floating: window.floating,
                     id,
                     label,
                 }
