@@ -2235,6 +2235,10 @@ impl Wm {
         let (config, error) = config::load();
         let ok = error.is_none();
         self.apply_config(config, error);
+        if let Some(sender) = &self.settings_window {
+            let _ =
+                sender.send(serde_json::json!({"bindings": settings::binding_list(&self.config)}));
+        }
         if ok {
             self.desktop
                 .notice(locale::text("Configuration reloaded", "設定を再読み込みしました").into());

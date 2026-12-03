@@ -72,25 +72,28 @@ class Settings:
             ("font", tr("Font", "フォント"), self.font),
             ("sound", tr("Sound", "サウンド"), self.sound),
             ("keyboard", tr("Keyboard", "キーボード"), self.keyboard),
+            ("shortcuts", tr("Shortcuts", "ショートカット"), self.build_shortcuts),
         ]:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             for margin in ("top", "bottom", "start", "end"):
                 getattr(page, f"set_margin_{margin}")(16)
-            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
-            scroll.set_child(page)
-            self.pages[name] = self.notebook.append_page(scroll, Gtk.Label(label=title))
+            tab = page
+            if name != "shortcuts":
+                tab = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+                tab.set_child(page)
+            self.pages[name] = self.notebook.append_page(tab, Gtk.Label(label=title))
             build(page)
         self.notebook.connect("switch-page", self.switch_page)
         self.show(initial["page"])
         GLib.timeout_add_seconds(2, self.refresh_sound)
 
     def show(self, page):
-        if page == "shortcuts":
-            self.notebook.set_current_page(self.pages["keyboard"])
-            self.search.set_text("")
-            self.search.grab_focus()
-        elif page in self.pages:
+        if page in self.pages:
             self.notebook.set_current_page(self.pages[page])
+        if page == "shortcuts":
+            self.search.set_text("")
+            self.shortcut_scroll.get_vadjustment().set_value(0)
+            self.search.grab_focus()
         self.window.present()
 
     def switch_page(self, _tabs, _page, index):
@@ -140,29 +143,30 @@ class Settings:
         send("apply", page=page, changes=changes)
 
     def response(self, response):
+        if "bindings" in response:
+            self.update_bindings(response["bindings"])
         if "show" in response:
-            if "bindings" in response and response["bindings"] != self.initial["bindings"]:
-                previous = dict(self.initial["bindings"])
-                self.binding_edits = {
-                    key: self.binding_edits[key] for key, action in response["bindings"]
-                    if key in self.binding_edits and previous.get(key) == action
-                }
-                self.initial["bindings"] = response["bindings"]
-                self.refresh_bindings()
             self.show(response["show"])
+            return False
+        if "page" not in response:
             return False
         page = response["page"]
         if response.get("saved") or response.get("apply"):
             self.apply_buttons[page].set_sensitive(True)
+            if page == "shortcuts":
+                self.shortcuts.set_sensitive(True)
         if response.get("error"):
             self.status[page].set_label(response["error"])
         elif response.get("saved"):
+            if page == "shortcuts":
+                self.binding_edits.clear()
+                self.initial["bindings"] = response["settings"]["bindings"]
+                self.refresh_bindings()
+            else:
+                self.update_bindings(response["settings"]["bindings"])
             self.initial.update(response["settings"])
             self.status[page].set_label(tr("Saved and applied", "保存して適用しました"))
-            if page == "keyboard":
-                self.binding_edits.clear()
-                self.refresh_bindings()
-            elif page == "font":
+            if page == "font":
                 self.font_pattern = None
                 self.font_current.set_label(self.initial.get("font") or tr("System default", "システム既定"))
         else:
@@ -397,31 +401,55 @@ class Settings:
         if not self.initial["keyboard_available"]:
             page.append(Gtk.Label(label=tr("Keyboard hardware settings require River 0.5 or later.", "キー配列などの変更には River 0.5 以降が必要です。"), xalign=0))
         page.append(Gtk.Entry(placeholder_text=tr("Type here to test the current layout", "ここで現在の配列を試せます")))
-        self.search = Gtk.SearchEntry(placeholder_text=tr("Search shortcuts", "ショートカットを検索"))
-        self.search.connect("search-changed", lambda _entry: self.refresh_bindings())
-        page.append(self.search)
-        self.shortcuts = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
-        results = Gtk.ScrolledWindow(vexpand=True, min_content_height=120)
-        results.set_child(self.shortcuts)
-        page.append(results)
-        self.refresh_bindings()
         self.footer(page, "keyboard", self.apply_keyboard)
+
+    def build_shortcuts(self, page):
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Search shortcuts", "ショートカットを検索"))
+        self.search.connect("changed", lambda _entry: self.refresh_bindings())
+        page.append(self.search)
+        self.shortcuts = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, show_separators=True)
+        self.shortcut_scroll = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, min_content_height=120,
+        )
+        self.shortcut_scroll.set_child(self.shortcuts)
+        page.append(self.shortcut_scroll)
+        self.footer(page, "shortcuts", self.apply_shortcuts)
+        self.refresh_bindings()
+
+    def update_bindings(self, bindings):
+        if bindings == self.initial["bindings"]:
+            return
+        previous = dict(self.initial["bindings"])
+        self.binding_edits = {
+            key: self.binding_edits[key] for key, action in bindings
+            if key in self.binding_edits and previous.get(key) == action
+        }
+        self.initial["bindings"] = bindings
+        self.refresh_bindings()
 
     def refresh_bindings(self):
         while child := self.shortcuts.get_first_child():
             self.shortcuts.remove(child)
-        query = self.search.get_text().casefold()
-        for old, action in sorted(self.initial["bindings"], key=lambda binding: binding[1]):
+        query = self.search.get_text().strip().casefold()
+        bindings = self.initial["bindings"]
+        for old, action in sorted(bindings, key=lambda binding: (binding[1], binding[0])):
             current = self.binding_edits.get(old, old)
-            if query not in (current + " " + action).casefold():
+            if query not in f"{old} {current} {action}".casefold():
                 continue
-            row = Gtk.Box(spacing=8, margin_top=3, margin_bottom=3)
-            label = Gtk.Label(label=action, xalign=0, hexpand=True)
-            row.append(label)
-            field = Gtk.Entry(text=current, width_chars=25, tooltip_text=tr("Example: Super+Shift+Left", "例：Super+Shift+Left"))
+            row = Gtk.Box(spacing=16, margin_top=4, margin_bottom=4, margin_end=8)
+            field = Gtk.Entry(
+                text=current, width_chars=24, valign=Gtk.Align.CENTER,
+                tooltip_text=tr("Example: Super+Shift+Left", "例：Super+Shift+Left"),
+            )
             field.connect("changed", self.edit_binding, old)
             row.append(field)
+            row.append(Gtk.Label(label=action, xalign=0, hexpand=True,
+                                 wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
             self.shortcuts.append(row)
+        if self.shortcuts.get_first_child() is None:
+            message = (tr("No matching shortcuts", "一致するショートカットがありません") if bindings
+                       else tr("No active shortcuts", "有効なショートカットがありません"))
+            self.shortcuts.append(Gtk.Label(label=message, xalign=0, margin_top=8))
 
     def edit_binding(self, field, old):
         new = field.get_text().strip()
@@ -438,9 +466,13 @@ class Settings:
                 old = self.initial[key]
                 if current != ("" if old is None and isinstance(current, str) else old):
                     changes[key] = current
-        if self.binding_edits:
-            changes["bindings"] = list(self.binding_edits.items())
         self.apply("keyboard", changes)
+
+    def apply_shortcuts(self):
+        changes = {"bindings": list(self.binding_edits.items())} if self.binding_edits else {}
+        if changes:
+            self.shortcuts.set_sensitive(False)
+        self.apply("shortcuts", changes)
 
 
 def main():

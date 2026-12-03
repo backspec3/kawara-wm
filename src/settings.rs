@@ -39,8 +39,7 @@ impl Page {
     pub fn show_existing(self, config: &Config) -> Value {
         let mut message = json!({"show": self.name()});
         if self == Self::Shortcuts {
-            message["bindings"] =
-                json!(effective_bindings(config).into_values().collect::<Vec<_>>());
+            message["bindings"] = json!(binding_list(config));
         }
         message
     }
@@ -130,8 +129,11 @@ fn effective_bindings(config: &Config) -> BTreeMap<config::Chord, (String, Strin
     result
 }
 
+pub fn binding_list(config: &Config) -> Vec<(String, String)> {
+    effective_bindings(config).into_values().collect()
+}
+
 pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value {
-    let bindings: Vec<_> = effective_bindings(config).into_values().collect();
     json!({
         "page": page, "wallpaper": config.appearance.wallpaper,
         "wallpaper_mode": match config.appearance.wallpaper_mode {
@@ -142,7 +144,7 @@ pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value 
         "keyboard_available": keyboard_available, "layout": config.keyboard.layout,
         "variant": config.keyboard.variant, "options": config.keyboard.options,
         "numlock": config.keyboard.numlock, "repeat_rate": config.keyboard.repeat_rate,
-        "repeat_delay": config.keyboard.repeat_delay, "bindings": bindings,
+        "repeat_delay": config.keyboard.repeat_delay, "bindings": binding_list(config),
     })
 }
 
@@ -233,7 +235,7 @@ pub fn edit(
                     table.insert(&key, value(v.as_bool().ok_or("Expected a boolean")?));
                 }
             }
-            ("keyboard", "bindings") => {
+            ("keyboard" | "shortcuts", "bindings") => {
                 let changes: Vec<(String, String)> =
                     serde_json::from_value(v).map_err(|e| e.to_string())?;
                 let table = update_table(&mut document, "bindings")?;
@@ -312,7 +314,7 @@ mod tests {
         let source =
             "# Keep this comment\n[general]\ngap = 12\n[bindings]\n\"Super+Z\" = \"lock\"\n";
         let changes = BTreeMap::from([("bindings".into(), json!([["Super+Q", "Super+e"]]))]);
-        let (updated, config) = edit(source, "keyboard", changes, false).unwrap();
+        let (updated, config) = edit(source, "shortcuts", changes, false).unwrap();
         assert!(updated.contains("# Keep this comment\n[general]\ngap = 12"));
         assert_eq!(config.bindings["Super+Z"], "lock");
         assert_eq!(config.bindings["Super+Q"], "none");
@@ -322,7 +324,7 @@ mod tests {
     #[test]
     fn shortcut_edit_rejects_a_conflicting_alias() {
         let changes = BTreeMap::from([("bindings".into(), json!([["Super+Q", "Win+Space"]]))]);
-        assert!(edit("", "keyboard", changes, false)
+        assert!(edit("", "shortcuts", changes, false)
             .unwrap_err()
             .contains("already in use"));
     }
