@@ -1,9 +1,8 @@
-# KawaraWM の設定 / KawaraWM configuration
-# 保存したら Super+Alt+R で再読み込みできます。
+# KawaraWM configuration
 # Reload with Super+Alt+R after saving.
-# 行頭の # を外すと有効になります。値は既定値です。
+# Remove the leading # to enable a line. The values shown are the defaults.
 
-# ログイン時に起動するコマンド
+# Commands to start at login
 # autostart = ["nm-applet --indicator", "blueman-applet"]
 
 [general]
@@ -13,12 +12,12 @@
 # gap = 8
 # master_ratio = 0.55
 # twelve_hour_clock = false
-# default_bindings = true  # false にすると下の [bindings] だけを使う
-# xdg_autostart = true     # ~/.config/autostart と /etc/xdg/autostart
+# default_bindings = true  # false: use only the [bindings] below
+# xdg_autostart = true     # ~/.config/autostart and /etc/xdg/autostart
 
 [appearance]
 # font = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"
-# wallpaper = "~/Pictures/wallpaper.jpg"   # PNG または JPEG
+# wallpaper = "~/Pictures/wallpaper.jpg"   # PNG or JPEG
 # wallpaper_mode = "fill"  # fill / fit / stretch / center
 # border_width = 2
 # border_color = "#7ac3b8"
@@ -26,18 +25,18 @@
 # cursor_size = 24
 
 [keyboard]
-# layout = "jp,us"         # 2 つ以上で Super+Alt+Space で切り替え
+# layout = "jp,us"         # with two or more, Super+Alt+Space switches
 # variant = ""
 # options = "ctrl:nocaps"
 # repeat_rate = 25
 # repeat_delay = 600
-# numlock = true            # 書かなければ GNOME の NumLock の状態に合わせる
+# numlock = true            # when unset, follows GNOME's Num Lock state
 
 [touchpad]
 # tap = true
 # natural_scroll = true
 # disable_while_typing = true
-# accel_speed = 0.0        # -1.0〜1.0
+# accel_speed = 0.0        # -1.0 to 1.0
 # click_method = "clickfinger"   # none / button-areas / clickfinger
 # scroll_factor = 1.0
 
@@ -48,8 +47,8 @@
 # left_handed = false
 
 [idle]
-# lock_after = 300         # 秒。0 で無効
-# screen_off_after = 600   # 秒。0 で無効
+# lock_after = 300         # seconds; 0 disables
+# screen_off_after = 600   # seconds; 0 disables
 # lock_before_sleep = true
 
 [night_light]
@@ -59,25 +58,25 @@
 # temperature = 4000
 
 [game_mode]
-# project = 9              # ゲームを置いて表示するプロジェクト
+# project = 9              # the project that holds and shows games
 # keep = ["steam", "steam_app_*", "gamescope*", "heroic", "com.heroicgameslauncher.hgl", "lutris", "net.lutris.Lutris"]
-#                          # ゲームモード開始時に閉じない窓（app_id。* が使えます）
-# steam_rules = true       # Steam のゲームをゲーム用プロジェクトへ、Steam の小窓は浮かせる
+#                          # windows game mode leaves open (app_id; * is a wildcard)
+# steam_rules = true       # Steam games go to the game project; small Steam windows float
 
 [commands]
 # lock = "swaylock -c 101927"
-# polkit_agent = "auto"    # auto / none / コマンド
+# polkit_agent = "auto"    # auto / none / a command
 # display_settings = "wdisplays"
 # screenshot_dir = "~/Pictures/Screenshots"
 # backlight = "intel_backlight"
 
-# キー割り当て。既定の割り当てを上書きし、"none" で無効にします。
+# Key bindings. These override the defaults; "none" disables a key.
 [bindings]
 # "Super+Return" = "spawn foot"
 # "Super+E" = "spawn nautilus"
 # "Super+Q" = "none"
 
-# 窓ごとのルール。app_id と title は * を使えます。
+# Per-window rules. app_id and title accept * as a wildcard.
 # [[rule]]
 # app_id = "org.gnome.Calculator"
 # floating = true
@@ -86,7 +85,7 @@
 # app_id = "firefox*"
 # project = 2
 
-# ディスプレイ設定（wlr-randr で適用）
+# Displays (applied with wlr-randr)
 # [[output]]
 # name = "eDP-1"
 # scale = 1.5
