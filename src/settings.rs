@@ -64,7 +64,8 @@ pub enum Message {
     Closed(bool),
 }
 
-pub fn start(initial: Value, events: Events) -> io::Result<Sender<Value>> {
+pub fn start(mut initial: Value, events: Events) -> io::Result<Sender<Value>> {
+    initial["translations"] = json!(crate::locale::catalog());
     let path = env::var_os("KAWARAWM_DATA_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data"))

@@ -163,11 +163,7 @@ impl Dispatch<ZwlrGammaControlV1, ObjectId> for Wm {
                 handle.destroy();
                 if wm.night_light.active() {
                     wm.desktop.notice(
-                        crate::locale::text(
-                            "This display does not support night light",
-                            "このディスプレイは夜間モードに対応していません",
-                        )
-                        .into(),
+                        crate::locale::tr("This display does not support night light").into(),
                     );
                     wm.request_manage();
                 }

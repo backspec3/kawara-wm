@@ -25,11 +25,7 @@ pub fn load_configured_font(configured: Option<(&Path, u32)>) -> Result<Fonts, S
         .or_else(|| configured.map(|(path, index)| (path.to_path_buf(), index)));
     let primary = match custom {
         Some(font) => font,
-        None => match_font(if crate::locale::japanese() {
-            "Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja"
-        } else {
-            "sans-serif"
-        })?,
+        None => match_font(&ui_font_pattern(crate::locale::language()))?,
     };
     let fallback = japanese
         .filter(|font| *font != primary)
@@ -39,6 +35,15 @@ pub fn load_configured_font(configured: Option<(&Path, u32)>) -> Result<Fonts, S
         primary: load_face(&primary.0, primary.1)?,
         fallback,
     })
+}
+
+/// The fontconfig pattern for the interface font of a bundled language.
+fn ui_font_pattern(language: Option<&str>) -> String {
+    match language {
+        None => "sans-serif".into(),
+        Some("ja") => "Noto Sans JP,Noto Sans CJK JP,sans-serif:lang=ja".into(),
+        Some(code) => format!("sans-serif:lang={}", code.replace('_', "-").to_lowercase()),
+    }
 }
 
 pub fn match_font(pattern: &str) -> Result<(PathBuf, u32), String> {

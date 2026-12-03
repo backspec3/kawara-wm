@@ -1,6 +1,5 @@
 """GTK settings window. The running window manager owns and validates config changes."""
 import json
-import locale
 import os
 import re
 import subprocess
@@ -13,11 +12,12 @@ import gi
 gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango
 
-JAPANESE = locale.getlocale()[0] and locale.getlocale()[0].startswith("ja")
+# Translations of the window manager's language, sent with the initial settings.
+TRANSLATIONS = {}
 
 
-def tr(en, ja):
-    return ja if JAPANESE else en
+def tr(text):
+    return TRANSLATIONS.get(text, text)
 
 
 def send(op, **fields):
@@ -56,7 +56,7 @@ class Settings:
         self.binding_edits = {}
         self.status = {}
         self.apply_buttons = {}
-        self.window = Gtk.ApplicationWindow(application=app, title=tr("KawaraWM Settings", "KawaraWM 設定"))
+        self.window = Gtk.ApplicationWindow(application=app, title=tr("KawaraWM Settings"))
         self.window.set_default_size(670, 550)
         self.window.connect("close-request", self.close)
         self.window.set_titlebar(Gtk.HeaderBar())
@@ -68,11 +68,11 @@ class Settings:
         self.window.set_child(self.notebook)
         self.pages = {}
         for name, title, build in [
-            ("wallpaper", tr("Wallpaper", "壁紙"), self.wallpaper),
-            ("font", tr("Font", "フォント"), self.font),
-            ("sound", tr("Sound", "サウンド"), self.sound),
-            ("keyboard", tr("Keyboard", "キーボード"), self.keyboard),
-            ("shortcuts", tr("Shortcuts", "ショートカット"), self.build_shortcuts),
+            ("wallpaper", tr("Wallpaper"), self.wallpaper),
+            ("font", tr("Font"), self.font),
+            ("sound", tr("Sound"), self.sound),
+            ("keyboard", tr("Keyboard"), self.keyboard),
+            ("shortcuts", tr("Shortcuts"), self.build_shortcuts),
         ]:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             for margin in ("top", "bottom", "start", "end"):
@@ -129,7 +129,7 @@ class Settings:
         self.status[page] = status
         row.append(status)
         if apply:
-            button = self.button(tr("Apply", "適用"), apply)
+            button = self.button(tr("Apply"), apply)
             button.add_css_class("suggested-action")
             self.apply_buttons[page] = button
             row.append(button)
@@ -137,7 +137,7 @@ class Settings:
 
     def apply(self, page, changes):
         if not changes:
-            self.status[page].set_label(tr("No changes", "変更はありません"))
+            self.status[page].set_label(tr("No changes"))
             return
         self.apply_buttons[page].set_sensitive(False)
         send("apply", page=page, changes=changes)
@@ -165,17 +165,17 @@ class Settings:
             else:
                 self.update_bindings(response["settings"]["bindings"])
             self.initial.update(response["settings"])
-            self.status[page].set_label(tr("Saved and applied", "保存して適用しました"))
+            self.status[page].set_label(tr("Saved and applied"))
             if page == "font":
                 self.font_pattern = None
-                self.font_current.set_label(self.initial.get("font") or tr("System default", "システム既定"))
+                self.font_current.set_label(self.initial.get("font") or tr("System default"))
         else:
             self.status[page].set_label("")
         return False
 
     def wallpaper(self, page):
         self.wallpaper_path = self.initial.get("wallpaper") or ""
-        self.wallpaper_label = Gtk.Label(label=self.wallpaper_path or tr("Built-in wallpaper", "標準の壁紙"),
+        self.wallpaper_label = Gtk.Label(label=self.wallpaper_path or tr("Built-in wallpaper"),
                                          xalign=0, wrap=True, selectable=True)
         page.append(self.wallpaper_label)
         self.picture = Gtk.Picture(can_shrink=True, vexpand=True)
@@ -184,28 +184,28 @@ class Settings:
             self.picture.set_filename(self.wallpaper_path)
         page.append(self.picture)
         buttons = Gtk.Box(spacing=10)
-        buttons.append(self.button(tr("Choose image…", "画像を選ぶ…"), self.choose_wallpaper))
-        buttons.append(self.button(tr("Use built-in wallpaper", "標準の壁紙"), lambda: self.set_wallpaper("")))
+        buttons.append(self.button(tr("Choose image…"), self.choose_wallpaper))
+        buttons.append(self.button(tr("Use built-in wallpaper"), lambda: self.set_wallpaper("")))
         page.append(buttons)
         self.wallpaper_mode = Gtk.ComboBoxText()
-        for key, title in [("fill", tr("Fill", "画面いっぱい")), ("fit", tr("Fit", "全体を表示")),
-                           ("stretch", tr("Stretch", "引き伸ばす")), ("center", tr("Center", "中央"))]:
+        for key, title in [("fill", tr("Fill")), ("fit", tr("Fit")),
+                           ("stretch", tr("Stretch")), ("center", tr("Center"))]:
             self.wallpaper_mode.append(key, title)
         self.wallpaper_mode.set_active_id(self.initial["wallpaper_mode"])
-        self.labeled(page, tr("Image placement", "表示方法"), self.wallpaper_mode)
+        self.labeled(page, tr("Image placement"), self.wallpaper_mode)
         preview = Gtk.Box(spacing=8)
-        preview.append(self.button(tr("Preview on desktop", "デスクトップでプレビュー"),
+        preview.append(self.button(tr("Preview on desktop"),
                                    lambda: send("preview", path=self.wallpaper_path, mode=self.wallpaper_mode.get_active_id())))
-        preview.append(self.button(tr("Cancel preview", "プレビューを終了"), lambda: send("cancel_preview")))
+        preview.append(self.button(tr("Cancel preview"), lambda: send("cancel_preview")))
         page.append(preview)
         self.footer(page, "wallpaper", self.apply_wallpaper)
 
     def choose_wallpaper(self):
         if self.wallpaper_dialog is not None:
             return
-        dialog = Gtk.FileChooserNative.new(tr("Choose wallpaper", "壁紙を選ぶ"), self.window,
+        dialog = Gtk.FileChooserNative.new(tr("Choose wallpaper"), self.window,
                                            Gtk.FileChooserAction.OPEN, None, None)
-        images = Gtk.FileFilter(name=tr("PNG and JPEG images", "PNG・JPEG画像"))
+        images = Gtk.FileFilter(name=tr("PNG and JPEG images"))
         images.add_mime_type("image/png")
         images.add_mime_type("image/jpeg")
         dialog.add_filter(images)
@@ -223,7 +223,7 @@ class Settings:
 
     def set_wallpaper(self, path):
         self.wallpaper_path = path
-        self.wallpaper_label.set_label(path or tr("Built-in wallpaper", "標準の壁紙"))
+        self.wallpaper_label.set_label(path or tr("Built-in wallpaper"))
         self.picture.set_filename(path or None)
 
     def apply_wallpaper(self):
@@ -232,12 +232,12 @@ class Settings:
         }.items() if value != (self.initial[key] or "")})
 
     def font(self, page):
-        self.font_current = Gtk.Label(label=self.initial.get("font") or tr("System default", "システム既定"),
+        self.font_current = Gtk.Label(label=self.initial.get("font") or tr("System default"),
                                       wrap=True, xalign=0)
         page.append(self.font_current)
         chooser = Gtk.FontButton(use_font=True)
         chooser.set_level(Gtk.FontChooserLevel.STYLE)
-        self.labeled(page, tr("Panel and launcher", "パネルとランチャー"), chooser)
+        self.labeled(page, tr("Panel and launcher"), chooser)
         self.font_sample = Gtk.Label(label="KawaraWM 123\n瓦のあるデスクトップ", vexpand=True, wrap=True)
         page.append(self.font_sample)
         def selected(button):
@@ -252,22 +252,22 @@ class Settings:
         def reset():
             self.font_pattern = ""
             self.font_sample.set_attributes(None)
-        default = self.button(tr("Use system default", "システム既定に戻す"), reset)
+        default = self.button(tr("Use system default"), reset)
         page.append(default)
         self.footer(page, "font", lambda: self.apply("font", {} if self.font_pattern is None else {"font": self.font_pattern}))
         if self.initial["font_override"]:
             for widget in (chooser, default, self.apply_buttons["font"]):
                 widget.set_sensitive(False)
-            self.status["font"].set_label(tr("KAWARAWM_FONT is set", "KAWARAWM_FONT が指定されています"))
+            self.status["font"].set_label(tr("KAWARAWM_FONT is set"))
 
     def sound(self, page):
-        for target, title in [("SINK", tr("Output", "出力")), ("SOURCE", tr("Input", "入力"))]:
+        for target, title in [("SINK", tr("Output")), ("SOURCE", tr("Input"))]:
             device = Gtk.ComboBoxText(hexpand=True)
             self.labeled(page, title, device)
             volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
             volume.set_hexpand(True)
             volume.set_draw_value(True)
-            mute = Gtk.CheckButton(label=tr("Mute", "ミュート"))
+            mute = Gtk.CheckButton(label=tr("Mute"))
             line = Gtk.Box(spacing=14)
             line.append(volume)
             line.append(mute)
@@ -276,7 +276,7 @@ class Settings:
             device.connect("changed", self.select_device)
             volume.connect("value-changed", self.set_volume, target)
             mute.connect("toggled", self.mute, target)
-        page.append(self.button(tr("Open detailed sound settings…", "詳細なサウンド設定…"),
+        page.append(self.button(tr("Open detailed sound settings…"),
                                 lambda: self.audio_command(["pavucontrol"], external=True)))
         self.footer(page, "sound")
 
@@ -364,8 +364,8 @@ class Settings:
 
     def keyboard(self, page):
         self.keyboard_widgets = {}
-        for key, title in [("layout", tr("Layouts (e.g. jp,us)", "配列（例 jp,us）")),
-                           ("variant", tr("Variant", "バリアント")), ("options", tr("Options", "オプション"))]:
+        for key, title in [("layout", tr("Layouts (e.g. jp,us)")),
+                           ("variant", tr("Variant")), ("options", tr("Options"))]:
             if key == "layout":
                 selector = Gtk.ComboBoxText.new_with_entry()
                 try:
@@ -384,14 +384,14 @@ class Settings:
             entry.set_width_chars(24)
             selector.set_sensitive(self.initial["keyboard_available"])
             self.keyboard_widgets[key] = (entry, Gtk.Entry.get_text)
-        for key, title, maximum in [("repeat_rate", tr("Repeat rate (keys/s)", "キーリピート（回/秒）"), 200),
-                                    ("repeat_delay", tr("Repeat delay (ms)", "リピート開始（ミリ秒）"), 5000)]:
+        for key, title, maximum in [("repeat_rate", tr("Repeat rate (keys/s)"), 200),
+                                    ("repeat_delay", tr("Repeat delay (ms)"), 5000)]:
             spin = Gtk.SpinButton.new_with_range(0, maximum, 1)
             spin.set_value(self.initial[key])
             self.keyboard_widgets[key] = (spin, Gtk.SpinButton.get_value_as_int)
             self.labeled(page, title, spin)
         lock = Gtk.ComboBoxText()
-        for key, title in [("system", tr("System default", "システム既定")), ("on", tr("On", "オン")), ("off", tr("Off", "オフ"))]:
+        for key, title in [("system", tr("System default")), ("on", tr("On")), ("off", tr("Off"))]:
             lock.append(key, title)
         lock.set_active_id({None: "system", True: "on", False: "off"}[self.initial["numlock"]])
         self.keyboard_widgets["numlock"] = (lock, lambda box: {"system": None, "on": True, "off": False}[box.get_active_id()])
@@ -399,12 +399,12 @@ class Settings:
         for widget, _read in self.keyboard_widgets.values():
             widget.set_sensitive(self.initial["keyboard_available"])
         if not self.initial["keyboard_available"]:
-            page.append(Gtk.Label(label=tr("Keyboard hardware settings require River 0.5 or later.", "キー配列などの変更には River 0.5 以降が必要です。"), xalign=0))
-        page.append(Gtk.Entry(placeholder_text=tr("Type here to test the current layout", "ここで現在の配列を試せます")))
+            page.append(Gtk.Label(label=tr("Keyboard hardware settings require River 0.5 or later."), xalign=0))
+        page.append(Gtk.Entry(placeholder_text=tr("Type here to test the current layout")))
         self.footer(page, "keyboard", self.apply_keyboard)
 
     def build_shortcuts(self, page):
-        self.search = Gtk.SearchEntry(placeholder_text=tr("Search shortcuts", "ショートカットを検索"))
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Search shortcuts"))
         self.search.connect("changed", lambda _entry: self.refresh_bindings())
         page.append(self.search)
         self.shortcuts = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, show_separators=True)
@@ -439,7 +439,7 @@ class Settings:
             row = Gtk.Box(spacing=16, margin_top=4, margin_bottom=4, margin_end=8)
             field = Gtk.Entry(
                 text=current, width_chars=24, valign=Gtk.Align.CENTER,
-                tooltip_text=tr("Example: Super+Shift+Left", "例：Super+Shift+Left"),
+                tooltip_text=tr("Example: Super+Shift+Left"),
             )
             field.connect("changed", self.edit_binding, old)
             row.append(field)
@@ -447,8 +447,8 @@ class Settings:
                                  wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR))
             self.shortcuts.append(row)
         if self.shortcuts.get_first_child() is None:
-            message = (tr("No matching shortcuts", "一致するショートカットがありません") if bindings
-                       else tr("No active shortcuts", "有効なショートカットがありません"))
+            message = (tr("No matching shortcuts") if bindings
+                       else tr("No active shortcuts"))
             self.shortcuts.append(Gtk.Label(label=message, xalign=0, margin_top=8))
 
     def edit_binding(self, field, old):
@@ -477,6 +477,7 @@ class Settings:
 
 def main():
     initial = json.loads(sys.stdin.readline())
+    TRANSLATIONS.update(initial.pop("translations", {}))
     app = Gtk.Application(application_id="io.github.backspec3.KawaraWM.Settings",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
     def activate(application):

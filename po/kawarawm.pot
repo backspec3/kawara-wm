@@ -1,0 +1,780 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: KawaraWM\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: src/apps.rs
+msgid "Terminal"
+msgstr ""
+
+#: src/apps.rs
+msgid "The installed web app or browser profile is unavailable"
+msgstr ""
+
+#: src/clock.rs
+msgid "AM"
+msgstr ""
+
+#: src/clock.rs
+msgid "PM"
+msgstr ""
+
+#. TRANSLATORS: 12-hour clock. {period} is the translation of AM or PM.
+#: src/clock.rs
+msgid "{hour}:{minute} {period}"
+msgstr ""
+
+#. TRANSLATORS: Panel clock. {weekday} and {month_name} are the short names;
+#. {month} is the month number, and {time} is the formatted time.
+#: src/clock.rs
+msgid "{weekday} {month_name} {day}  {time}"
+msgstr ""
+
+#. TRANSLATORS: Date above the notification list. {weekday} is the full name;
+#. {month} and {day} are numbers, and {month2} and {day2} have two digits.
+#: src/clock.rs
+msgid "{weekday}, {year}-{month2}-{day2}"
+msgstr ""
+
+#: src/clock.rs
+msgid "Sun"
+msgstr ""
+
+#: src/clock.rs
+msgid "Mon"
+msgstr ""
+
+#: src/clock.rs
+msgid "Tue"
+msgstr ""
+
+#: src/clock.rs
+msgid "Wed"
+msgstr ""
+
+#: src/clock.rs
+msgid "Thu"
+msgstr ""
+
+#: src/clock.rs
+msgid "Fri"
+msgstr ""
+
+#: src/clock.rs
+msgid "Sat"
+msgstr ""
+
+#: src/clock.rs
+msgid "Sunday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Monday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Tuesday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Wednesday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Thursday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Friday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Saturday"
+msgstr ""
+
+#: src/clock.rs
+msgid "Jan"
+msgstr ""
+
+#: src/clock.rs
+msgid "Feb"
+msgstr ""
+
+#: src/clock.rs
+msgid "Mar"
+msgstr ""
+
+#: src/clock.rs
+msgid "Apr"
+msgstr ""
+
+#: src/clock.rs
+msgid "May"
+msgstr ""
+
+#: src/clock.rs
+msgid "Jun"
+msgstr ""
+
+#: src/clock.rs
+msgid "Jul"
+msgstr ""
+
+#: src/clock.rs
+msgid "Aug"
+msgstr ""
+
+#: src/clock.rs
+msgid "Sep"
+msgstr ""
+
+#: src/clock.rs
+msgid "Oct"
+msgstr ""
+
+#: src/clock.rs
+msgid "Nov"
+msgstr ""
+
+#: src/clock.rs
+msgid "Dec"
+msgstr ""
+
+#: src/clock.rs
+msgid "now"
+msgstr ""
+
+#: src/clock.rs
+msgid "{minutes} min ago"
+msgstr ""
+
+#: src/clock.rs
+msgid "{hours} h ago"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Save layout"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Restore saved project"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Save and close windows"
+msgstr ""
+
+#: src/desktop.rs
+msgid " · Here"
+msgstr ""
+
+#: src/desktop.rs src/main.rs
+msgid "Project"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Back"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Restore size"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Maximize"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Return to tiles"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Float"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Move to project…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Close"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Lock screen"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Log out…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Suspend"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Hibernate"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Restart…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Shut down…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Change wallpaper…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Settings…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Clear history"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Do not disturb"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Night light"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Game mode"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Display settings…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Edit configuration…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Clear all notifications"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Apps"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Start game mode?"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Projects are saved and their apps closed, except games."
+msgstr ""
+
+#: src/desktop.rs
+msgid "Start"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Log out?"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Open applications will close."
+msgstr ""
+
+#: src/desktop.rs
+msgid "Log out"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Restart the computer?"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Save your work first."
+msgstr ""
+
+#: src/desktop.rs
+msgid "Restart"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Shut down the computer?"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Shut down"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Continue?"
+msgstr ""
+
+#: src/desktop.rs
+msgid "OK"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Cancel"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Applications"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Search apps"
+msgstr ""
+
+#: src/desktop.rs
+msgid "No matching applications"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Move to project"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Power"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Desktop"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Clipboard history"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Copied text appears here"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Choose an entry to copy it again"
+msgstr ""
+
+#: src/desktop.rs
+msgid "No notifications"
+msgstr ""
+
+#: src/desktop.rs
+msgid "{count} notifications"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Menu"
+msgstr ""
+
+#: src/desktop.rs src/quick.rs
+msgid "Loading…"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Previous"
+msgstr ""
+
+#: src/desktop.rs
+msgid "Next"
+msgstr ""
+
+#: src/gamma.rs
+msgid "This display does not support night light"
+msgstr ""
+
+#: src/main.rs
+msgid "No windows to save in this project"
+msgstr ""
+
+#: src/main.rs
+msgid "Session restore is already running"
+msgstr ""
+
+#: src/main.rs
+msgid "Project {project} saved · asked {count} app windows to close"
+msgstr ""
+
+#: src/main.rs
+msgid "Project {project} saved · {count} windows"
+msgstr ""
+
+#: src/main.rs
+msgid "No saved session for project {project}"
+msgstr ""
+
+#: src/main.rs
+msgid "Restoring project {project}…"
+msgstr ""
+
+#: src/main.rs
+msgid "Project {project} restored · {count} windows"
+msgstr ""
+
+#: src/main.rs
+msgid "Project {project} restored · {count} windows, {skipped} unavailable"
+msgstr ""
+
+#: src/main.rs
+msgid "Night light is not supported"
+msgstr ""
+
+#: src/main.rs
+msgid "Night light on"
+msgstr ""
+
+#: src/main.rs
+msgid "Night light off"
+msgstr ""
+
+#: src/main.rs
+msgid "Set two or more layouts in [keyboard] layout to switch"
+msgstr ""
+
+#: src/main.rs
+msgid "{program} was not found; install it or change display_settings in [commands]"
+msgstr ""
+
+#: src/main.rs
+msgid "Clipboard history is not supported"
+msgstr ""
+
+#: src/main.rs
+msgid "Copied"
+msgstr ""
+
+#: src/main.rs
+msgid "Game mode on"
+msgstr ""
+
+#: src/main.rs
+msgid "Saved and closed {windows} windows in {projects} projects."
+msgstr ""
+
+#: src/main.rs
+msgid "Game mode off"
+msgstr ""
+
+#: src/main.rs
+msgid "Restore closed projects by right-clicking their numbers."
+msgstr ""
+
+#: src/main.rs
+msgid "Install swaylock to lock the screen"
+msgstr ""
+
+#: src/main.rs
+msgid "This River cannot end the session"
+msgstr ""
+
+#: src/main.rs
+msgid "logind is not available for power actions"
+msgstr ""
+
+#: src/main.rs
+msgid "No window is focused"
+msgstr ""
+
+#: src/main.rs src/quick.rs
+msgid "Volume"
+msgstr ""
+
+#: src/main.rs
+msgid "Microphone"
+msgstr ""
+
+#: src/main.rs
+msgid "Brightness"
+msgstr ""
+
+#: src/main.rs
+msgid "Muted"
+msgstr ""
+
+#: src/main.rs
+msgid "No adjustable backlight"
+msgstr ""
+
+#: src/main.rs
+msgid "Configuration reloaded"
+msgstr ""
+
+#: src/main.rs
+msgid "Display configuration needs wlr-randr"
+msgstr ""
+
+#: src/main.rs
+msgid "Screenshot saved"
+msgstr ""
+
+#: src/main.rs
+msgid "Copied to the clipboard · click to open"
+msgstr ""
+
+#: src/main.rs
+msgid "Settings requires Python, PyGObject and GTK 4"
+msgstr ""
+
+#: src/quick.rs
+msgid "Applying…"
+msgstr ""
+
+#: src/quick.rs
+msgid "Connected"
+msgstr ""
+
+#: src/quick.rs
+msgid "Network settings…"
+msgstr ""
+
+#: src/quick.rs
+msgid "Wi-Fi unavailable"
+msgstr ""
+
+#: src/quick.rs
+msgid "Pair a new device…"
+msgstr ""
+
+#: src/quick.rs
+msgid "Bluetooth unavailable"
+msgstr ""
+
+#: src/quick.rs
+msgid "Open sound mixer…"
+msgstr ""
+
+#: src/quick.rs
+msgid "Audio unavailable"
+msgstr ""
+
+#: src/quick.rs
+msgid "Turn Wi-Fi off"
+msgstr ""
+
+#: src/quick.rs
+msgid "Turn Wi-Fi on"
+msgstr ""
+
+#: src/quick.rs
+msgid "Scan for networks"
+msgstr ""
+
+#: src/quick.rs
+msgid "No Wi-Fi networks found"
+msgstr ""
+
+#: src/quick.rs
+msgid "Turn Bluetooth off"
+msgstr ""
+
+#: src/quick.rs
+msgid "Turn Bluetooth on"
+msgstr ""
+
+#: src/quick.rs
+msgid "Disconnect"
+msgstr ""
+
+#: src/quick.rs
+msgid "Connect"
+msgstr ""
+
+#: src/quick.rs
+msgid "No paired devices"
+msgstr ""
+
+#: src/quick.rs
+msgid "Unmute"
+msgstr ""
+
+#: src/quick.rs data/settings.py
+msgid "Mute"
+msgstr ""
+
+#: src/screenshot.rs
+msgid "Install grim to take screenshots"
+msgstr ""
+
+#: src/screenshot.rs
+msgid "Install slurp to select an area"
+msgstr ""
+
+#: src/tiling.rs
+msgid "Grid layout"
+msgstr ""
+
+#: src/tiling.rs
+msgid "Main and stack layout"
+msgstr ""
+
+#: src/tiling.rs
+msgid "One window at a time"
+msgstr ""
+
+#: data/settings.py
+msgid "KawaraWM Settings"
+msgstr ""
+
+#: data/settings.py
+msgid "Wallpaper"
+msgstr ""
+
+#: data/settings.py
+msgid "Font"
+msgstr ""
+
+#: data/settings.py
+msgid "Sound"
+msgstr ""
+
+#: data/settings.py
+msgid "Keyboard"
+msgstr ""
+
+#: data/settings.py
+msgid "Shortcuts"
+msgstr ""
+
+#: data/settings.py
+msgid "Apply"
+msgstr ""
+
+#: data/settings.py
+msgid "No changes"
+msgstr ""
+
+#: data/settings.py
+msgid "Saved and applied"
+msgstr ""
+
+#: data/settings.py
+msgid "System default"
+msgstr ""
+
+#: data/settings.py
+msgid "Built-in wallpaper"
+msgstr ""
+
+#: data/settings.py
+msgid "Choose image…"
+msgstr ""
+
+#: data/settings.py
+msgid "Use built-in wallpaper"
+msgstr ""
+
+#: data/settings.py
+msgid "Fill"
+msgstr ""
+
+#: data/settings.py
+msgid "Fit"
+msgstr ""
+
+#: data/settings.py
+msgid "Stretch"
+msgstr ""
+
+#: data/settings.py
+msgid "Center"
+msgstr ""
+
+#: data/settings.py
+msgid "Image placement"
+msgstr ""
+
+#: data/settings.py
+msgid "Preview on desktop"
+msgstr ""
+
+#: data/settings.py
+msgid "Cancel preview"
+msgstr ""
+
+#: data/settings.py
+msgid "Choose wallpaper"
+msgstr ""
+
+#: data/settings.py
+msgid "PNG and JPEG images"
+msgstr ""
+
+#: data/settings.py
+msgid "Panel and launcher"
+msgstr ""
+
+#: data/settings.py
+msgid "Use system default"
+msgstr ""
+
+#: data/settings.py
+msgid "KAWARAWM_FONT is set"
+msgstr ""
+
+#: data/settings.py
+msgid "Output"
+msgstr ""
+
+#: data/settings.py
+msgid "Input"
+msgstr ""
+
+#: data/settings.py
+msgid "Open detailed sound settings…"
+msgstr ""
+
+#: data/settings.py
+msgid "Layouts (e.g. jp,us)"
+msgstr ""
+
+#: data/settings.py
+msgid "Variant"
+msgstr ""
+
+#: data/settings.py
+msgid "Options"
+msgstr ""
+
+#: data/settings.py
+msgid "Repeat rate (keys/s)"
+msgstr ""
+
+#: data/settings.py
+msgid "Repeat delay (ms)"
+msgstr ""
+
+#: data/settings.py
+msgid "On"
+msgstr ""
+
+#: data/settings.py
+msgid "Off"
+msgstr ""
+
+#: data/settings.py
+msgid "Keyboard hardware settings require River 0.5 or later."
+msgstr ""
+
+#: data/settings.py
+msgid "Type here to test the current layout"
+msgstr ""
+
+#: data/settings.py
+msgid "Search shortcuts"
+msgstr ""
+
+#: data/settings.py
+msgid "Example: Super+Shift+Left"
+msgstr ""
+
+#: data/settings.py
+msgid "No matching shortcuts"
+msgstr ""
+
+#: data/settings.py
+msgid "No active shortcuts"
+msgstr ""

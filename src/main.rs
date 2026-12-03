@@ -825,9 +825,8 @@ impl Wm {
         windows: &[ObjectId],
     ) -> io::Result<usize> {
         if windows.is_empty() {
-            return Err(io::Error::other(locale::text(
+            return Err(io::Error::other(locale::tr(
                 "No windows to save in this project",
-                "このプロジェクトに保存する窓がありません",
             )));
         }
         let apps = apps::catalog();
@@ -875,9 +874,8 @@ impl Wm {
             .as_ref()
             .is_some_and(|restore| restore.project == project || action == SessionAction::Restore)
         {
-            self.desktop.notice(
-                locale::text("Session restore is already running", "復元を実行中です").into(),
-            );
+            self.desktop
+                .notice(locale::tr("Session restore is already running").into());
             return;
         }
         let result = match action {
@@ -889,26 +887,17 @@ impl Wm {
                         for id in self.project_windows(project) {
                             self.windows[&id].handle.close();
                         }
-                        self.desktop.notice(if locale::japanese() {
-                            format!(
-                                "プロジェクト {} を保存し、{count} 個の窓に閉じるよう求めました",
-                                project + 1
-                            )
-                        } else {
-                            format!(
-                                "Project {} saved · asked {count} app windows to close",
-                                project + 1
-                            )
-                        });
+                        self.desktop.notice(crate::tr!(
+                            "Project {project} saved · asked {count} app windows to close",
+                            project = project + 1,
+                            count = count,
+                        ));
                     } else {
-                        self.desktop.notice(if locale::japanese() {
-                            format!(
-                                "プロジェクト {} を保存しました（窓 {count} 個）",
-                                project + 1
-                            )
-                        } else {
-                            format!("Project {} saved · {count} windows", project + 1)
-                        });
+                        self.desktop.notice(crate::tr!(
+                            "Project {project} saved · {count} windows",
+                            project = project + 1,
+                            count = count,
+                        ));
                     }
                 })
             }
@@ -923,11 +912,10 @@ impl Wm {
             if error.kind() == io::ErrorKind::NotFound {
                 io::Error::new(
                     error.kind(),
-                    if locale::japanese() {
-                        format!("プロジェクト {} の保存データがありません", project + 1)
-                    } else {
-                        format!("No saved session for project {}", project + 1)
-                    },
+                    crate::tr!(
+                        "No saved session for project {project}",
+                        project = project + 1
+                    ),
                 )
             } else {
                 error
@@ -971,11 +959,10 @@ impl Wm {
             pending: None,
             skipped: 0,
         });
-        self.desktop.notice(if locale::japanese() {
-            format!("プロジェクト {} を復元しています…", project + 1)
-        } else {
-            format!("Restoring project {}…", project + 1)
-        });
+        self.desktop.notice(crate::tr!(
+            "Restoring project {project}…",
+            project = project + 1
+        ));
         Ok(())
     }
 
@@ -1110,16 +1097,18 @@ impl Wm {
             }
         }
         let count = restore.session.windows.len() - restore.skipped;
-        let message = match (restore.skipped, locale::japanese()) {
-            (0, true) => format!("プロジェクト {} を復元しました（窓 {count} 個）", restore.project + 1),
-            (0, false) => format!("Project {} restored · {count} windows", restore.project + 1),
-            (skipped, true) => format!(
-                "プロジェクト {} を復元しました（窓 {count} 個、{skipped} 個は復元できませんでした）",
-                restore.project + 1
+        let project = restore.project + 1;
+        let message = match restore.skipped {
+            0 => crate::tr!(
+                "Project {project} restored · {count} windows",
+                project = project,
+                count = count,
             ),
-            (skipped, false) => format!(
-                "Project {} restored · {count} windows, {skipped} unavailable",
-                restore.project + 1
+            skipped => crate::tr!(
+                "Project {project} restored · {count} windows, {skipped} unavailable",
+                project = project,
+                count = count,
+                skipped = skipped,
             ),
         };
         self.desktop.notice(message);
@@ -1621,13 +1610,8 @@ impl Wm {
             Action::Media(key) => self.media(key),
             Action::NightLight | Action::Desktop(Control::ToggleNightLight, _) => {
                 if !self.night_light.available() {
-                    self.desktop.notice(
-                        locale::text(
-                            "Night light is not supported",
-                            "夜間モードに対応していません",
-                        )
-                        .into(),
-                    );
+                    self.desktop
+                        .notice(locale::tr("Night light is not supported").into());
                     return;
                 }
                 let next = !self.night_light.active();
@@ -1635,9 +1619,9 @@ impl Wm {
                 self.desktop.refresh_popup();
                 self.desktop.notice(
                     if next {
-                        locale::text("Night light on", "夜間モードをオンにしました")
+                        locale::tr("Night light on")
                     } else {
-                        locale::text("Night light off", "夜間モードをオフにしました")
+                        locale::tr("Night light off")
                     }
                     .into(),
                 );
@@ -1645,11 +1629,7 @@ impl Wm {
             Action::KeyboardLayout | Action::Desktop(Control::KeyboardLayout, _) => {
                 if !self.input.next_layout() {
                     self.desktop.notice(
-                        locale::text(
-                            "Set two or more layouts in [keyboard] layout to switch",
-                            "切り替えるには [keyboard] の layout に 2 つ以上の配列を設定してください",
-                        )
-                        .into(),
+                        locale::tr("Set two or more layouts in [keyboard] layout to switch").into(),
                     );
                 }
             }
@@ -1808,11 +1788,10 @@ impl Wm {
                 let command = self.config.commands.display_settings.clone();
                 let program = command.split_whitespace().next().unwrap_or_default();
                 if !apps::executable(program.as_ref()) {
-                    self.desktop.error(io::Error::other(if locale::japanese() {
-                        format!("{program} が見つかりません。インストールするか、設定の [commands] display_settings を変更してください")
-                    } else {
-                        format!("{program} was not found; install it or change display_settings in [commands]")
-                    }));
+                    self.desktop.error(io::Error::other(crate::tr!(
+                        "{program} was not found; install it or change display_settings in [commands]",
+                        program = program,
+                    )));
                 } else if let Err(error) = apps::spawn_shell(&command) {
                     self.desktop.error(error);
                 }
@@ -1859,13 +1838,8 @@ impl Wm {
             }
             Control::Clipboard => {
                 if !self.clipboard.available() {
-                    self.desktop.notice(
-                        locale::text(
-                            "Clipboard history is not supported",
-                            "クリップボードの履歴に対応していません",
-                        )
-                        .into(),
-                    );
+                    self.desktop
+                        .notice(locale::tr("Clipboard history is not supported").into());
                     return;
                 }
                 self.desktop.set_clipboard_view(&self.clipboard.history);
@@ -1877,8 +1851,7 @@ impl Wm {
                 self.desktop.close_menu();
                 if let Some(text) = self.clipboard.history.get(index).cloned() {
                     self.clipboard.set_text(text, qh);
-                    self.desktop
-                        .notice(locale::text("Copied", "コピーしました").into());
+                    self.desktop.notice(locale::tr("Copied").into());
                 }
             }
             Control::ClipboardClear => {
@@ -1962,12 +1935,12 @@ impl Wm {
         self.desktop.refresh_popup();
         self.switch_project(game.project - 1);
         self.desktop.notice_with_body(
-            locale::text("Game mode on", "ゲームモードを開始しました").into(),
-            if locale::japanese() {
-                format!("{projects} 個のプロジェクト（窓 {windows} 個）を保存して閉じました。")
-            } else {
-                format!("Saved and closed {windows} windows in {projects} projects.")
-            },
+            locale::tr("Game mode on").into(),
+            crate::tr!(
+                "Saved and closed {windows} windows in {projects} projects.",
+                windows = windows,
+                projects = projects,
+            ),
         );
     }
 
@@ -1976,12 +1949,8 @@ impl Wm {
         self.desktop.game_mode = false;
         self.desktop.refresh_popup();
         self.desktop.notice_with_body(
-            locale::text("Game mode off", "ゲームモードを終了しました").into(),
-            locale::text(
-                "Restore closed projects by right-clicking their numbers.",
-                "閉じたプロジェクトは番号の右クリックから復元できます。",
-            )
-            .into(),
+            locale::tr("Game mode off").into(),
+            locale::tr("Restore closed projects by right-clicking their numbers.").into(),
         );
     }
 
@@ -1992,11 +1961,7 @@ impl Wm {
         self.desktop.notifications.add(
             notify::Notification {
                 id,
-                app_name: format!(
-                    "{} {}",
-                    locale::text("Project", "プロジェクト"),
-                    self.active_project + 1
-                ),
+                app_name: format!("{} {}", locale::tr("Project"), self.active_project + 1),
                 summary: kind.label().into(),
                 body: String::new(),
                 actions: Vec::new(),
@@ -2029,9 +1994,8 @@ impl Wm {
                     self.desktop.error(error);
                 }
             }
-            None => self.desktop.error(io::Error::other(locale::text(
+            None => self.desktop.error(io::Error::other(locale::tr(
                 "Install swaylock to lock the screen",
-                "画面をロックするには swaylock をインストールしてください",
             ))),
         }
     }
@@ -2045,24 +2009,13 @@ impl Wm {
                     state::remove();
                     self.manager.exit_session();
                 } else {
-                    self.report_error(
-                        locale::text(
-                            "This River cannot end the session",
-                            "この River はセッションを終了できません",
-                        )
-                        .into(),
-                    );
+                    self.report_error(locale::tr("This River cannot end the session").into());
                 }
             }
             _ => match &self.system_bus {
                 Some(system) => system.send(bus::SystemCommand::Power(action)),
-                None => self.report_error(
-                    locale::text(
-                        "logind is not available for power actions",
-                        "電源操作に必要な logind を利用できません",
-                    )
-                    .into(),
-                ),
+                None => self
+                    .report_error(locale::tr("logind is not available for power actions").into()),
             },
         }
     }
@@ -2085,9 +2038,8 @@ impl Wm {
                     .clone()
                     .and_then(|id| self.global_rect(&id))
                 else {
-                    self.desktop.notice(
-                        locale::text("No window is focused", "フォーカス中の窓がありません").into(),
-                    );
+                    self.desktop
+                        .notice(locale::tr("No window is focused").into());
                     return;
                 };
                 screenshot::Target::Region {
@@ -2104,9 +2056,9 @@ impl Wm {
 
     fn osd(&mut self, kind: OsdKind, value: u8, muted: bool) {
         let (id, title) = match kind {
-            OsdKind::Volume => (OSD_BASE_ID, locale::text("Volume", "音量")),
-            OsdKind::Microphone => (OSD_BASE_ID + 1, locale::text("Microphone", "マイク")),
-            OsdKind::Brightness => (OSD_BASE_ID + 2, locale::text("Brightness", "画面の明るさ")),
+            OsdKind::Volume => (OSD_BASE_ID, locale::tr("Volume")),
+            OsdKind::Microphone => (OSD_BASE_ID + 1, locale::tr("Microphone")),
+            OsdKind::Brightness => (OSD_BASE_ID + 2, locale::tr("Brightness")),
         };
         self.desktop.notifications.add(
             notify::Notification {
@@ -2114,7 +2066,7 @@ impl Wm {
                 app_name: String::new(),
                 summary: title.into(),
                 body: if muted {
-                    locale::text("Muted", "ミュート中").into()
+                    locale::tr("Muted").into()
                 } else {
                     String::new()
                 },
@@ -2138,13 +2090,8 @@ impl Wm {
             MediaKey::BrightnessUp | MediaKey::BrightnessDown => {
                 let Some(backlight) = power::backlight(self.config.commands.backlight.as_deref())
                 else {
-                    self.desktop.notice(
-                        locale::text(
-                            "No adjustable backlight",
-                            "明るさを調整できる画面がありません",
-                        )
-                        .into(),
-                    );
+                    self.desktop
+                        .notice(locale::tr("No adjustable backlight").into());
                     return;
                 };
                 let Some(current) = backlight.current() else {
@@ -2241,7 +2188,7 @@ impl Wm {
         }
         if ok {
             self.desktop
-                .notice(locale::text("Configuration reloaded", "設定を再読み込みしました").into());
+                .notice(locale::tr("Configuration reloaded").into());
         }
     }
 
@@ -2356,10 +2303,7 @@ impl Wm {
                     ))),
                     Err(error) => events.send(Event::Error(format!(
                         "{}: wlr-randr: {error}",
-                        locale::text(
-                            "Display configuration needs wlr-randr",
-                            "ディスプレイ設定には wlr-randr が必要です"
-                        )
+                        locale::tr("Display configuration needs wlr-randr")
                     ))),
                 }
             });
@@ -3217,14 +3161,11 @@ impl Wm {
                     self.clipboard.set(vec!["image/png".into()], bytes, &qh);
                 }
                 let id = self.desktop.notice_with_body(
-                    locale::text("Screenshot saved", "スクリーンショットを保存しました").into(),
+                    locale::tr("Screenshot saved").into(),
                     format!(
                         "{}\n{}",
                         path.file_name().unwrap_or_default().to_string_lossy(),
-                        locale::text(
-                            "Copied to the clipboard · click to open",
-                            "クリップボードにもコピーしました · クリックで開きます"
-                        )
+                        locale::tr("Copied to the clipboard · click to open")
                     ),
                 );
                 self.desktop.add_default_action(id);
@@ -3252,9 +3193,8 @@ impl Wm {
                 Message::Closed(failed) => {
                     self.settings_window = None;
                     if failed {
-                        self.desktop.error(io::Error::other(locale::text(
+                        self.desktop.error(io::Error::other(locale::tr(
                             "Settings requires Python, PyGObject and GTK 4",
-                            "設定画面には Python、PyGObject、GTK 4 が必要です",
                         )));
                     }
                     let _ = self.restore_wallpaper();

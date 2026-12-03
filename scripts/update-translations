@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Collect translatable text into po/kawarawm.pot and update every po/*.po from it.
+
+Translatable text is a string literal passed to tr("...") or tr!("...") in src/*.rs
+and to tr("...") in data/settings.py. A comment line that starts with
+"TRANSLATORS:" just above the call is passed on to translators.
+
+    scripts/update-translations            # refresh the template and all languages
+    scripts/update-translations --init de  # start po/de.po for a new language
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PO_DIR = ROOT / "po"
+TEMPLATE = PO_DIR / "kawarawm.pot"
+CALL = re.compile(r'(?<![\w])tr!?\(\s*"((?:[^"\\]|\\.)*)"', re.S)
+ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\"}
+
+
+def unescape(text):
+    return re.sub(r"\\(.)", lambda m: ESCAPES.get(m[1], m[1]), text)
+
+
+def escape(text):
+    return (text.replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\n", "\\n").replace("\t", "\\t"))
+
+
+def sources():
+    yield from sorted((ROOT / "src").glob("*.rs"))
+    yield ROOT / "data" / "settings.py"
+
+
+def extract():
+    """Returns {msgid: {"files": [...], "notes": [...]}} in order of first use."""
+    messages = {}
+    for path in sources():
+        text = path.read_text()
+        name = path.relative_to(ROOT).as_posix()
+        for match in CALL.finditer(text):
+            line_start = text.rfind("\n", 0, match.start()) + 1
+            if text[line_start:match.start()].lstrip().startswith(("//", "#")):
+                continue
+            entry = messages.setdefault(unescape(match[1]), {"files": [], "notes": []})
+            if name not in entry["files"]:
+                entry["files"].append(name)
+            lines = text[:line_start].splitlines()
+            notes = []
+            while lines and lines[-1].strip().startswith(("//", "#")):
+                comment = lines.pop().strip().lstrip("/#").strip()
+                notes.insert(0, comment)
+                if comment.startswith("TRANSLATORS:"):
+                    for note in notes:
+                        if note not in entry["notes"]:
+                            entry["notes"].append(note)
+                    break
+    return messages
+
+
+def parse(path):
+    """Returns the header block and {msgid: (msgstr, fuzzy)} of a PO file."""
+    header, entries = "", {}
+    for block in re.split(r"\n\s*\n", path.read_text()):
+        lines = [line for line in block.strip().splitlines() if not line.startswith("#~")]
+        if not lines:
+            continue
+        fuzzy = any(line.startswith("#,") and "fuzzy" in line for line in lines)
+        fields, current = {}, None
+        for line in lines:
+            match = re.match(r'(msgid|msgstr|msgctxt|msgid_plural|msgstr\[\d+\]) "(.*)"$', line)
+            if match:
+                current = match[1]
+                fields[current] = unescape(match[2])
+            elif line.startswith('"') and current:
+                fields[current] += unescape(line[1:-1])
+        if "msgid" not in fields:
+            continue
+        if fields["msgid"] == "":
+            header = "\n".join(line for line in lines if not line.startswith("#:")) + "\n"
+        elif "msgctxt" not in fields and "msgid_plural" not in fields:
+            entries[fields["msgid"]] = (fields.get("msgstr", ""), fuzzy)
+    return header, entries
+
+
+def header_for(language):
+    return (
+        'msgid ""\n'
+        'msgstr ""\n'
+        '"Project-Id-Version: KawaraWM\\n"\n'
+        f'"Language: {language}\\n"\n'
+        '"MIME-Version: 1.0\\n"\n'
+        '"Content-Type: text/plain; charset=UTF-8\\n"\n'
+        '"Content-Transfer-Encoding: 8bit\\n"\n'
+    )
+
+
+def write(path, header, messages, translations):
+    out = [header]
+    for msgid, info in messages.items():
+        text, fuzzy = translations.get(msgid, ("", False))
+        lines = [f"#. {note}" for note in info["notes"]]
+        lines.append("#: " + " ".join(info["files"]))
+        if fuzzy:
+            lines.append("#, fuzzy")
+        lines.append(f'msgid "{escape(msgid)}"')
+        lines.append(f'msgstr "{escape(text)}"')
+        out.append("\n".join(lines) + "\n")
+    obsolete = [(msgid, text) for msgid, (text, _) in translations.items()
+                if msgid not in messages and text]
+    for msgid, text in obsolete:
+        out.append(f'#~ msgid "{escape(msgid)}"\n#~ msgstr "{escape(text)}"\n')
+    path.write_text("\n".join(out))
+
+
+def main(args):
+    messages = extract()
+    PO_DIR.mkdir(exist_ok=True)
+    if args[:1] == ["--init"]:
+        if len(args) != 2 or not re.fullmatch(r"[a-z]{2,3}(_[A-Z]{2})?", args[1]):
+            sys.exit("usage: update-translations --init LANGUAGE   (such as de or pt_BR)")
+        path = PO_DIR / f"{args[1]}.po"
+        if path.exists():
+            sys.exit(f"{path} already exists")
+        write(path, header_for(args[1]), messages, {})
+        print(f"Created {path.relative_to(ROOT)}. Add it to CATALOGS in src/locale.rs.")
+        return
+    if args:
+        sys.exit(__doc__)
+    write(TEMPLATE, header_for(""), messages, {})
+    for path in sorted(PO_DIR.glob("*.po")):
+        header, translations = parse(path)
+        write(path, header or header_for(path.stem), messages, translations)
+        done = sum(1 for msgid in messages if translations.get(msgid, ("", True)) [0]
+                   and not translations[msgid][1])
+        print(f"{path.relative_to(ROOT)}: {done}/{len(messages)} translated")
+    print(f"{TEMPLATE.relative_to(ROOT)}: {len(messages)} messages")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

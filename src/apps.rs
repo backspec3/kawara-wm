@@ -64,11 +64,7 @@ pub fn executable(program: &OsStr) -> bool {
 
 pub fn catalog() -> Vec<App> {
     let mut ids = HashSet::new();
-    let locales: &[&str] = if crate::locale::japanese() {
-        &["ja_JP", "ja"]
-    } else {
-        &[]
-    };
+    let locales = crate::locale::requested();
     let desktops = env::var("XDG_CURRENT_DESKTOP").unwrap_or_else(|_| "KawaraWM".into());
     let desktops: Vec<_> = desktops.split(':').collect();
     let paths = crate::icons::data_dirs()
@@ -114,7 +110,7 @@ pub fn catalog() -> Vec<App> {
         .collect();
     apps.sort_by(|a, b| a.name_key.cmp(&b.name_key));
     let mut terminal = App::new(
-        crate::locale::text("Terminal", "端末").into(),
+        crate::locale::tr("Terminal").into(),
         "terminal shell console",
         None,
     );
@@ -226,10 +222,8 @@ pub fn launch_session_app(apps: &[App], placement: &crate::session::Placement) -
         };
         return app
             .ok_or_else(|| {
-                let message = crate::locale::text(
-                    "The installed web app or browser profile is unavailable",
-                    "インストール済みのウェブアプリまたはブラウザープロファイルが見つかりません",
-                );
+                let message =
+                    crate::locale::tr("The installed web app or browser profile is unavailable");
                 io::Error::new(io::ErrorKind::NotFound, message)
             })?
             .launch();
@@ -365,10 +359,7 @@ pub fn terminal() -> io::Result<()> {
 
 /// The launch history key of the built-in Terminal entry.
 pub fn terminal_key() -> String {
-    format!(
-        "kawarawm:{}",
-        crate::locale::text("Terminal", "端末").to_lowercase()
-    )
+    format!("kawarawm:{}", crate::locale::tr("Terminal").to_lowercase())
 }
 
 impl App {

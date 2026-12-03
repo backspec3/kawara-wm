@@ -1,0 +1,780 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: KawaraWM\n"
+"Language: ja\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: src/apps.rs
+msgid "Terminal"
+msgstr "端末"
+
+#: src/apps.rs
+msgid "The installed web app or browser profile is unavailable"
+msgstr "インストール済みのウェブアプリまたはブラウザープロファイルが見つかりません"
+
+#: src/clock.rs
+msgid "AM"
+msgstr "午前"
+
+#: src/clock.rs
+msgid "PM"
+msgstr "午後"
+
+#. TRANSLATORS: 12-hour clock. {period} is the translation of AM or PM.
+#: src/clock.rs
+msgid "{hour}:{minute} {period}"
+msgstr "{period}{hour}:{minute}"
+
+#. TRANSLATORS: Panel clock. {weekday} and {month_name} are the short names;
+#. {month} is the month number, and {time} is the formatted time.
+#: src/clock.rs
+msgid "{weekday} {month_name} {day}  {time}"
+msgstr "{month}/{day} ({weekday}) {time}"
+
+#. TRANSLATORS: Date above the notification list. {weekday} is the full name;
+#. {month} and {day} are numbers, and {month2} and {day2} have two digits.
+#: src/clock.rs
+msgid "{weekday}, {year}-{month2}-{day2}"
+msgstr "{year}年{month}月{day}日 {weekday}"
+
+#: src/clock.rs
+msgid "Sun"
+msgstr "日"
+
+#: src/clock.rs
+msgid "Mon"
+msgstr "月"
+
+#: src/clock.rs
+msgid "Tue"
+msgstr "火"
+
+#: src/clock.rs
+msgid "Wed"
+msgstr "水"
+
+#: src/clock.rs
+msgid "Thu"
+msgstr "木"
+
+#: src/clock.rs
+msgid "Fri"
+msgstr "金"
+
+#: src/clock.rs
+msgid "Sat"
+msgstr "土"
+
+#: src/clock.rs
+msgid "Sunday"
+msgstr "日曜日"
+
+#: src/clock.rs
+msgid "Monday"
+msgstr "月曜日"
+
+#: src/clock.rs
+msgid "Tuesday"
+msgstr "火曜日"
+
+#: src/clock.rs
+msgid "Wednesday"
+msgstr "水曜日"
+
+#: src/clock.rs
+msgid "Thursday"
+msgstr "木曜日"
+
+#: src/clock.rs
+msgid "Friday"
+msgstr "金曜日"
+
+#: src/clock.rs
+msgid "Saturday"
+msgstr "土曜日"
+
+#: src/clock.rs
+msgid "Jan"
+msgstr "1月"
+
+#: src/clock.rs
+msgid "Feb"
+msgstr "2月"
+
+#: src/clock.rs
+msgid "Mar"
+msgstr "3月"
+
+#: src/clock.rs
+msgid "Apr"
+msgstr "4月"
+
+#: src/clock.rs
+msgid "May"
+msgstr "5月"
+
+#: src/clock.rs
+msgid "Jun"
+msgstr "6月"
+
+#: src/clock.rs
+msgid "Jul"
+msgstr "7月"
+
+#: src/clock.rs
+msgid "Aug"
+msgstr "8月"
+
+#: src/clock.rs
+msgid "Sep"
+msgstr "9月"
+
+#: src/clock.rs
+msgid "Oct"
+msgstr "10月"
+
+#: src/clock.rs
+msgid "Nov"
+msgstr "11月"
+
+#: src/clock.rs
+msgid "Dec"
+msgstr "12月"
+
+#: src/clock.rs
+msgid "now"
+msgstr "たった今"
+
+#: src/clock.rs
+msgid "{minutes} min ago"
+msgstr "{minutes}分前"
+
+#: src/clock.rs
+msgid "{hours} h ago"
+msgstr "{hours}時間前"
+
+#: src/desktop.rs
+msgid "Save layout"
+msgstr "配置を保存"
+
+#: src/desktop.rs
+msgid "Restore saved project"
+msgstr "保存したプロジェクトを復元"
+
+#: src/desktop.rs
+msgid "Save and close windows"
+msgstr "保存してウィンドウを閉じる"
+
+#: src/desktop.rs
+msgid " · Here"
+msgstr " · 表示中"
+
+#: src/desktop.rs src/main.rs
+msgid "Project"
+msgstr "プロジェクト"
+
+#: src/desktop.rs
+msgid "Back"
+msgstr "戻る"
+
+#: src/desktop.rs
+msgid "Restore size"
+msgstr "元に戻す"
+
+#: src/desktop.rs
+msgid "Maximize"
+msgstr "最大化"
+
+#: src/desktop.rs
+msgid "Return to tiles"
+msgstr "タイルに戻す"
+
+#: src/desktop.rs
+msgid "Float"
+msgstr "浮かせる"
+
+#: src/desktop.rs
+msgid "Move to project…"
+msgstr "別のプロジェクトへ移動…"
+
+#: src/desktop.rs
+msgid "Close"
+msgstr "閉じる"
+
+#: src/desktop.rs
+msgid "Lock screen"
+msgstr "画面をロック"
+
+#: src/desktop.rs
+msgid "Log out…"
+msgstr "ログアウト…"
+
+#: src/desktop.rs
+msgid "Suspend"
+msgstr "サスペンド"
+
+#: src/desktop.rs
+msgid "Hibernate"
+msgstr "ハイバネート"
+
+#: src/desktop.rs
+msgid "Restart…"
+msgstr "再起動…"
+
+#: src/desktop.rs
+msgid "Shut down…"
+msgstr "シャットダウン…"
+
+#: src/desktop.rs
+msgid "Change wallpaper…"
+msgstr "壁紙を変更…"
+
+#: src/desktop.rs
+msgid "Settings…"
+msgstr "設定…"
+
+#: src/desktop.rs
+msgid "Clear history"
+msgstr "履歴を消去"
+
+#: src/desktop.rs
+msgid "Do not disturb"
+msgstr "通知を表示しない"
+
+#: src/desktop.rs
+msgid "Night light"
+msgstr "夜間モード"
+
+#: src/desktop.rs
+msgid "Game mode"
+msgstr "ゲームモード"
+
+#: src/desktop.rs
+msgid "Display settings…"
+msgstr "ディスプレイ設定…"
+
+#: src/desktop.rs
+msgid "Edit configuration…"
+msgstr "設定ファイルを編集…"
+
+#: src/desktop.rs
+msgid "Clear all notifications"
+msgstr "通知をすべて消去"
+
+#: src/desktop.rs
+msgid "Apps"
+msgstr "アプリ"
+
+#: src/desktop.rs
+msgid "Start game mode?"
+msgstr "ゲームモードを始めますか？"
+
+#: src/desktop.rs
+msgid "Projects are saved and their apps closed, except games."
+msgstr "ゲーム以外のプロジェクトを保存して閉じます。"
+
+#: src/desktop.rs
+msgid "Start"
+msgstr "開始"
+
+#: src/desktop.rs
+msgid "Log out?"
+msgstr "ログアウトしますか？"
+
+#: src/desktop.rs
+msgid "Open applications will close."
+msgstr "開いているアプリが閉じます。"
+
+#: src/desktop.rs
+msgid "Log out"
+msgstr "ログアウト"
+
+#: src/desktop.rs
+msgid "Restart the computer?"
+msgstr "再起動しますか？"
+
+#: src/desktop.rs
+msgid "Save your work first."
+msgstr "作業を保存してから実行してください。"
+
+#: src/desktop.rs
+msgid "Restart"
+msgstr "再起動"
+
+#: src/desktop.rs
+msgid "Shut down the computer?"
+msgstr "シャットダウンしますか？"
+
+#: src/desktop.rs
+msgid "Shut down"
+msgstr "シャットダウン"
+
+#: src/desktop.rs
+msgid "Continue?"
+msgstr "実行しますか？"
+
+#: src/desktop.rs
+msgid "OK"
+msgstr "実行"
+
+#: src/desktop.rs
+msgid "Cancel"
+msgstr "キャンセル"
+
+#: src/desktop.rs
+msgid "Applications"
+msgstr "アプリケーション"
+
+#: src/desktop.rs
+msgid "Search apps"
+msgstr "アプリを検索"
+
+#: src/desktop.rs
+msgid "No matching applications"
+msgstr "一致するアプリがありません"
+
+#: src/desktop.rs
+msgid "Move to project"
+msgstr "移動先のプロジェクト"
+
+#: src/desktop.rs
+msgid "Power"
+msgstr "電源"
+
+#: src/desktop.rs
+msgid "Desktop"
+msgstr "デスクトップ"
+
+#: src/desktop.rs
+msgid "Clipboard history"
+msgstr "クリップボードの履歴"
+
+#: src/desktop.rs
+msgid "Copied text appears here"
+msgstr "コピーしたテキストがここに表示されます"
+
+#: src/desktop.rs
+msgid "Choose an entry to copy it again"
+msgstr "選ぶと再びコピーされます"
+
+#: src/desktop.rs
+msgid "No notifications"
+msgstr "通知はありません"
+
+#: src/desktop.rs
+msgid "{count} notifications"
+msgstr "通知 {count} 件"
+
+#: src/desktop.rs
+msgid "Menu"
+msgstr "メニュー"
+
+#: src/desktop.rs src/quick.rs
+msgid "Loading…"
+msgstr "読み込み中…"
+
+#: src/desktop.rs
+msgid "Previous"
+msgstr "前へ"
+
+#: src/desktop.rs
+msgid "Next"
+msgstr "次へ"
+
+#: src/gamma.rs
+msgid "This display does not support night light"
+msgstr "このディスプレイは夜間モードに対応していません"
+
+#: src/main.rs
+msgid "No windows to save in this project"
+msgstr "このプロジェクトに保存する窓がありません"
+
+#: src/main.rs
+msgid "Session restore is already running"
+msgstr "復元を実行中です"
+
+#: src/main.rs
+msgid "Project {project} saved · asked {count} app windows to close"
+msgstr "プロジェクト {project} を保存し、{count} 個の窓に閉じるよう求めました"
+
+#: src/main.rs
+msgid "Project {project} saved · {count} windows"
+msgstr "プロジェクト {project} を保存しました（窓 {count} 個）"
+
+#: src/main.rs
+msgid "No saved session for project {project}"
+msgstr "プロジェクト {project} の保存データがありません"
+
+#: src/main.rs
+msgid "Restoring project {project}…"
+msgstr "プロジェクト {project} を復元しています…"
+
+#: src/main.rs
+msgid "Project {project} restored · {count} windows"
+msgstr "プロジェクト {project} を復元しました（窓 {count} 個）"
+
+#: src/main.rs
+msgid "Project {project} restored · {count} windows, {skipped} unavailable"
+msgstr "プロジェクト {project} を復元しました（窓 {count} 個、{skipped} 個は復元できませんでした）"
+
+#: src/main.rs
+msgid "Night light is not supported"
+msgstr "夜間モードに対応していません"
+
+#: src/main.rs
+msgid "Night light on"
+msgstr "夜間モードをオンにしました"
+
+#: src/main.rs
+msgid "Night light off"
+msgstr "夜間モードをオフにしました"
+
+#: src/main.rs
+msgid "Set two or more layouts in [keyboard] layout to switch"
+msgstr "切り替えるには [keyboard] の layout に 2 つ以上の配列を設定してください"
+
+#: src/main.rs
+msgid "{program} was not found; install it or change display_settings in [commands]"
+msgstr "{program} が見つかりません。インストールするか、設定の [commands] display_settings を変更してください"
+
+#: src/main.rs
+msgid "Clipboard history is not supported"
+msgstr "クリップボードの履歴に対応していません"
+
+#: src/main.rs
+msgid "Copied"
+msgstr "コピーしました"
+
+#: src/main.rs
+msgid "Game mode on"
+msgstr "ゲームモードを開始しました"
+
+#: src/main.rs
+msgid "Saved and closed {windows} windows in {projects} projects."
+msgstr "{projects} 個のプロジェクト（窓 {windows} 個）を保存して閉じました。"
+
+#: src/main.rs
+msgid "Game mode off"
+msgstr "ゲームモードを終了しました"
+
+#: src/main.rs
+msgid "Restore closed projects by right-clicking their numbers."
+msgstr "閉じたプロジェクトは番号の右クリックから復元できます。"
+
+#: src/main.rs
+msgid "Install swaylock to lock the screen"
+msgstr "画面をロックするには swaylock をインストールしてください"
+
+#: src/main.rs
+msgid "This River cannot end the session"
+msgstr "この River はセッションを終了できません"
+
+#: src/main.rs
+msgid "logind is not available for power actions"
+msgstr "電源操作に必要な logind を利用できません"
+
+#: src/main.rs
+msgid "No window is focused"
+msgstr "フォーカス中の窓がありません"
+
+#: src/main.rs src/quick.rs
+msgid "Volume"
+msgstr "音量"
+
+#: src/main.rs
+msgid "Microphone"
+msgstr "マイク"
+
+#: src/main.rs
+msgid "Brightness"
+msgstr "画面の明るさ"
+
+#: src/main.rs
+msgid "Muted"
+msgstr "ミュート中"
+
+#: src/main.rs
+msgid "No adjustable backlight"
+msgstr "明るさを調整できる画面がありません"
+
+#: src/main.rs
+msgid "Configuration reloaded"
+msgstr "設定を再読み込みしました"
+
+#: src/main.rs
+msgid "Display configuration needs wlr-randr"
+msgstr "ディスプレイ設定には wlr-randr が必要です"
+
+#: src/main.rs
+msgid "Screenshot saved"
+msgstr "スクリーンショットを保存しました"
+
+#: src/main.rs
+msgid "Copied to the clipboard · click to open"
+msgstr "クリップボードにもコピーしました · クリックで開きます"
+
+#: src/main.rs
+msgid "Settings requires Python, PyGObject and GTK 4"
+msgstr "設定画面には Python、PyGObject、GTK 4 が必要です"
+
+#: src/quick.rs
+msgid "Applying…"
+msgstr "適用中…"
+
+#: src/quick.rs
+msgid "Connected"
+msgstr "接続済み"
+
+#: src/quick.rs
+msgid "Network settings…"
+msgstr "ネットワーク設定…"
+
+#: src/quick.rs
+msgid "Wi-Fi unavailable"
+msgstr "Wi-Fi を利用できません"
+
+#: src/quick.rs
+msgid "Pair a new device…"
+msgstr "新しい機器をペアリング…"
+
+#: src/quick.rs
+msgid "Bluetooth unavailable"
+msgstr "Bluetooth を利用できません"
+
+#: src/quick.rs
+msgid "Open sound mixer…"
+msgstr "音量ミキサーを開く…"
+
+#: src/quick.rs
+msgid "Audio unavailable"
+msgstr "音量を調整できません"
+
+#: src/quick.rs
+msgid "Turn Wi-Fi off"
+msgstr "Wi-Fi をオフにする"
+
+#: src/quick.rs
+msgid "Turn Wi-Fi on"
+msgstr "Wi-Fi をオンにする"
+
+#: src/quick.rs
+msgid "Scan for networks"
+msgstr "ネットワークを検索"
+
+#: src/quick.rs
+msgid "No Wi-Fi networks found"
+msgstr "Wi-Fi ネットワークが見つかりません"
+
+#: src/quick.rs
+msgid "Turn Bluetooth off"
+msgstr "Bluetooth をオフにする"
+
+#: src/quick.rs
+msgid "Turn Bluetooth on"
+msgstr "Bluetooth をオンにする"
+
+#: src/quick.rs
+msgid "Disconnect"
+msgstr "切断"
+
+#: src/quick.rs
+msgid "Connect"
+msgstr "接続"
+
+#: src/quick.rs
+msgid "No paired devices"
+msgstr "ペアリング済みの機器がありません"
+
+#: src/quick.rs
+msgid "Unmute"
+msgstr "ミュート解除"
+
+#: src/quick.rs data/settings.py
+msgid "Mute"
+msgstr "ミュート"
+
+#: src/screenshot.rs
+msgid "Install grim to take screenshots"
+msgstr "スクリーンショットには grim が必要です"
+
+#: src/screenshot.rs
+msgid "Install slurp to select an area"
+msgstr "範囲の選択には slurp が必要です"
+
+#: src/tiling.rs
+msgid "Grid layout"
+msgstr "格子配置"
+
+#: src/tiling.rs
+msgid "Main and stack layout"
+msgstr "メイン＋スタック配置"
+
+#: src/tiling.rs
+msgid "One window at a time"
+msgstr "1 枚ずつ表示"
+
+#: data/settings.py
+msgid "KawaraWM Settings"
+msgstr "KawaraWM 設定"
+
+#: data/settings.py
+msgid "Wallpaper"
+msgstr "壁紙"
+
+#: data/settings.py
+msgid "Font"
+msgstr "フォント"
+
+#: data/settings.py
+msgid "Sound"
+msgstr "サウンド"
+
+#: data/settings.py
+msgid "Keyboard"
+msgstr "キーボード"
+
+#: data/settings.py
+msgid "Shortcuts"
+msgstr "ショートカット"
+
+#: data/settings.py
+msgid "Apply"
+msgstr "適用"
+
+#: data/settings.py
+msgid "No changes"
+msgstr "変更はありません"
+
+#: data/settings.py
+msgid "Saved and applied"
+msgstr "保存して適用しました"
+
+#: data/settings.py
+msgid "System default"
+msgstr "システム既定"
+
+#: data/settings.py
+msgid "Built-in wallpaper"
+msgstr "標準の壁紙"
+
+#: data/settings.py
+msgid "Choose image…"
+msgstr "画像を選ぶ…"
+
+#: data/settings.py
+msgid "Use built-in wallpaper"
+msgstr "標準の壁紙"
+
+#: data/settings.py
+msgid "Fill"
+msgstr "画面いっぱい"
+
+#: data/settings.py
+msgid "Fit"
+msgstr "全体を表示"
+
+#: data/settings.py
+msgid "Stretch"
+msgstr "引き伸ばす"
+
+#: data/settings.py
+msgid "Center"
+msgstr "中央"
+
+#: data/settings.py
+msgid "Image placement"
+msgstr "表示方法"
+
+#: data/settings.py
+msgid "Preview on desktop"
+msgstr "デスクトップでプレビュー"
+
+#: data/settings.py
+msgid "Cancel preview"
+msgstr "プレビューを終了"
+
+#: data/settings.py
+msgid "Choose wallpaper"
+msgstr "壁紙を選ぶ"
+
+#: data/settings.py
+msgid "PNG and JPEG images"
+msgstr "PNG・JPEG画像"
+
+#: data/settings.py
+msgid "Panel and launcher"
+msgstr "パネルとランチャー"
+
+#: data/settings.py
+msgid "Use system default"
+msgstr "システム既定に戻す"
+
+#: data/settings.py
+msgid "KAWARAWM_FONT is set"
+msgstr "KAWARAWM_FONT が指定されています"
+
+#: data/settings.py
+msgid "Output"
+msgstr "出力"
+
+#: data/settings.py
+msgid "Input"
+msgstr "入力"
+
+#: data/settings.py
+msgid "Open detailed sound settings…"
+msgstr "詳細なサウンド設定…"
+
+#: data/settings.py
+msgid "Layouts (e.g. jp,us)"
+msgstr "配列（例 jp,us）"
+
+#: data/settings.py
+msgid "Variant"
+msgstr "バリアント"
+
+#: data/settings.py
+msgid "Options"
+msgstr "オプション"
+
+#: data/settings.py
+msgid "Repeat rate (keys/s)"
+msgstr "キーリピート（回/秒）"
+
+#: data/settings.py
+msgid "Repeat delay (ms)"
+msgstr "リピート開始（ミリ秒）"
+
+#: data/settings.py
+msgid "On"
+msgstr "オン"
+
+#: data/settings.py
+msgid "Off"
+msgstr "オフ"
+
+#: data/settings.py
+msgid "Keyboard hardware settings require River 0.5 or later."
+msgstr "キー配列などの変更には River 0.5 以降が必要です。"
+
+#: data/settings.py
+msgid "Type here to test the current layout"
+msgstr "ここで現在の配列を試せます"
+
+#: data/settings.py
+msgid "Search shortcuts"
+msgstr "ショートカットを検索"
+
+#: data/settings.py
+msgid "Example: Super+Shift+Left"
+msgstr "例：Super+Shift+Left"
+
+#: data/settings.py
+msgid "No matching shortcuts"
+msgstr "一致するショートカットがありません"
+
+#: data/settings.py
+msgid "No active shortcuts"
+msgstr "有効なショートカットがありません"

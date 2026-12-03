@@ -4,7 +4,7 @@ use crate::{
     apps::executable,
     clock::LocalTime,
     events::{Event, Events},
-    locale::text as tr,
+    locale::tr,
 };
 use std::{
     env, fs,
@@ -58,11 +58,7 @@ pub fn take(target: Target, directory: Option<PathBuf>, events: Events) {
     thread::spawn(move || {
         let result = (|| {
             if !executable("grim".as_ref()) {
-                return Err(tr(
-                    "Install grim to take screenshots",
-                    "スクリーンショットには grim が必要です",
-                )
-                .to_owned());
+                return Err(tr("Install grim to take screenshots").to_owned());
             }
             let directory = directory.ok_or("No home directory")?;
             fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
@@ -70,11 +66,7 @@ pub fn take(target: Target, directory: Option<PathBuf>, events: Events) {
             let geometry = match &target {
                 Target::Area => {
                     if !executable("slurp".as_ref()) {
-                        return Err(tr(
-                            "Install slurp to select an area",
-                            "範囲の選択には slurp が必要です",
-                        )
-                        .to_owned());
+                        return Err(tr("Install slurp to select an area").to_owned());
                     }
                     let output = Command::new("slurp")
                         .output()

@@ -3,7 +3,7 @@ use crate::{
     clock::{relative, LocalTime},
     config::WallpaperMode,
     image::Rgba,
-    locale::text as tr,
+    locale::tr,
     notify::{Notification, Notifications, Urgency},
     paint,
     power::Battery,
@@ -536,17 +536,13 @@ enum MenuKind {
     Background(Point),
 }
 
-const SESSION_ACTIONS: [(SessionAction, (&str, &str)); 3] = [
-    (SessionAction::Save, ("Save layout", "配置を保存")),
-    (
-        SessionAction::Restore,
-        ("Restore saved project", "保存したプロジェクトを復元"),
-    ),
-    (
-        SessionAction::Close,
-        ("Save and close windows", "保存してウィンドウを閉じる"),
-    ),
-];
+fn session_action_label(action: SessionAction) -> &'static str {
+    match action {
+        SessionAction::Save => tr("Save layout"),
+        SessionAction::Restore => tr("Restore saved project"),
+        SessionAction::Close => tr("Save and close windows"),
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum RowStyle {
@@ -698,7 +694,7 @@ impl Menu {
                         app.id.as_ref().and_then(|id| sources.app_locations.get(id))
                     {
                         if locations.here {
-                            detail.push_str(tr(" · Here", " · 表示中"));
+                            detail.push_str(tr(" · Here"));
                         }
                         if !locations.elsewhere.is_empty() {
                             let numbers = locations
@@ -707,10 +703,8 @@ impl Menu {
                                 .map(|project| (project + 1).to_string())
                                 .collect::<Vec<_>>()
                                 .join(", ");
-                            detail.push_str(&format!(
-                                " · {} {numbers} · Shift+Enter",
-                                tr("Project", "プロジェクト")
-                            ));
+                            detail
+                                .push_str(&format!(" · {} {numbers} · Shift+Enter", tr("Project")));
                         }
                     }
                     row.detail(detail)
@@ -729,12 +723,19 @@ impl Menu {
                     }
                 })
                 .collect(),
-            MenuKind::Session(project) => SESSION_ACTIONS
-                .iter()
-                .map(|(action, (en, ja))| {
-                    Row::new(tr(en, ja), Control::SessionCommand(*project, *action))
-                })
-                .collect(),
+            MenuKind::Session(project) => [
+                SessionAction::Save,
+                SessionAction::Restore,
+                SessionAction::Close,
+            ]
+            .into_iter()
+            .map(|action| {
+                Row::new(
+                    session_action_label(action),
+                    Control::SessionCommand(*project, action),
+                )
+            })
+            .collect(),
             MenuKind::Task {
                 task,
                 project,
@@ -743,13 +744,13 @@ impl Menu {
                 let row =
                     |label, action| Row::new(label, Control::TaskCommand(task.id.clone(), action));
                 if *choose_project {
-                    let back = row(tr("Back", "戻る"), TaskAction::Back);
+                    let back = row(tr("Back"), TaskAction::Back);
                     return std::iter::once(back)
                         .chain((0..PROJECT_COUNT).filter(|target| target != project).map(
                             |target| {
                                 let number = target + 1;
                                 Row::new(
-                                    format!("{} {number}", tr("Project", "プロジェクト")),
+                                    format!("{} {number}", tr("Project")),
                                     Control::TaskCommand(task.id.clone(), TaskAction::Move(target)),
                                 )
                             },
@@ -759,71 +760,53 @@ impl Menu {
                 vec![
                     row(
                         if task.maximized {
-                            tr("Restore size", "元に戻す")
+                            tr("Restore size")
                         } else {
-                            tr("Maximize", "最大化")
+                            tr("Maximize")
                         },
                         TaskAction::Maximize,
                     ),
                     row(
                         if task.floating {
-                            tr("Return to tiles", "タイルに戻す")
+                            tr("Return to tiles")
                         } else {
-                            tr("Float", "浮かせる")
+                            tr("Float")
                         },
                         TaskAction::Float,
                     ),
-                    row(
-                        tr("Move to project…", "別のプロジェクトへ移動…"),
-                        TaskAction::ChooseProject,
-                    ),
-                    row(tr("Close", "閉じる"), TaskAction::Close).style(RowStyle::Danger),
+                    row(tr("Move to project…"), TaskAction::ChooseProject),
+                    row(tr("Close"), TaskAction::Close).style(RowStyle::Danger),
                 ]
             }
             MenuKind::Power => {
                 let mut rows = vec![
-                    Row::new(
-                        tr("Lock screen", "画面をロック"),
-                        Control::RunPower(PowerAction::Lock),
-                    ),
-                    Row::new(
-                        tr("Log out…", "ログアウト…"),
-                        Control::AskPower(PowerAction::Logout),
-                    ),
-                    Row::new(
-                        tr("Suspend", "サスペンド"),
-                        Control::RunPower(PowerAction::Suspend),
-                    ),
+                    Row::new(tr("Lock screen"), Control::RunPower(PowerAction::Lock)),
+                    Row::new(tr("Log out…"), Control::AskPower(PowerAction::Logout)),
+                    Row::new(tr("Suspend"), Control::RunPower(PowerAction::Suspend)),
                 ];
                 if sources.can_hibernate {
                     rows.push(Row::new(
-                        tr("Hibernate", "ハイバネート"),
+                        tr("Hibernate"),
                         Control::RunPower(PowerAction::Hibernate),
                     ));
                 }
                 rows.push(Row::new(
-                    tr("Restart…", "再起動…"),
+                    tr("Restart…"),
                     Control::AskPower(PowerAction::Reboot),
                 ));
                 rows.push(
-                    Row::new(
-                        tr("Shut down…", "シャットダウン…"),
-                        Control::AskPower(PowerAction::PowerOff),
-                    )
-                    .style(RowStyle::Danger),
+                    Row::new(tr("Shut down…"), Control::AskPower(PowerAction::PowerOff))
+                        .style(RowStyle::Danger),
                 );
                 rows
             }
             MenuKind::Confirm(_) => Vec::new(),
             MenuKind::Background(_) => vec![
                 Row::new(
-                    tr("Change wallpaper…", "壁紙を変更…"),
+                    tr("Change wallpaper…"),
                     Control::Settings(settings::Page::Wallpaper),
                 ),
-                Row::new(
-                    tr("Settings…", "設定…"),
-                    Control::Settings(settings::Page::Current),
-                ),
+                Row::new(tr("Settings…"), Control::Settings(settings::Page::Current)),
             ],
             MenuKind::Clipboard => {
                 let mut rows: Vec<Row> = sources
@@ -844,7 +827,7 @@ impl Menu {
                     .collect();
                 if !rows.is_empty() {
                     rows.push(
-                        Row::new(tr("Clear history", "履歴を消去"), Control::ClipboardClear)
+                        Row::new(tr("Clear history"), Control::ClipboardClear)
                             .style(RowStyle::Danger),
                     );
                 }
@@ -853,28 +836,20 @@ impl Menu {
             MenuKind::Notifications => {
                 let dnd = sources.notifications.do_not_disturb;
                 let mut rows =
-                    vec![
-                        Row::new(tr("Do not disturb", "通知を表示しない"), Control::ToggleDnd)
-                            .style(RowStyle::Toggle(dnd)),
-                    ];
+                    vec![Row::new(tr("Do not disturb"), Control::ToggleDnd)
+                        .style(RowStyle::Toggle(dnd))];
                 if let Some(on) = sources.night_light {
                     rows.push(
-                        Row::new(tr("Night light", "夜間モード"), Control::ToggleNightLight)
+                        Row::new(tr("Night light"), Control::ToggleNightLight)
                             .style(RowStyle::Toggle(on)),
                     );
                 }
                 rows.push(
-                    Row::new(tr("Game mode", "ゲームモード"), Control::GameMode)
+                    Row::new(tr("Game mode"), Control::GameMode)
                         .style(RowStyle::Toggle(sources.game_mode)),
                 );
-                rows.push(Row::new(
-                    tr("Display settings…", "ディスプレイ設定…"),
-                    Control::DisplaySettings,
-                ));
-                rows.push(Row::new(
-                    tr("Edit configuration…", "設定ファイルを編集…"),
-                    Control::EditConfig,
-                ));
+                rows.push(Row::new(tr("Display settings…"), Control::DisplaySettings));
+                rows.push(Row::new(tr("Edit configuration…"), Control::EditConfig));
                 let now = Instant::now();
                 let mut history = sources.notifications.history().peekable();
                 if history.peek().is_some() {
@@ -907,11 +882,8 @@ impl Menu {
                 }
                 if sources.notifications.history_len() > 0 {
                     rows.push(
-                        Row::new(
-                            tr("Clear all notifications", "通知をすべて消去"),
-                            Control::ClearNotifications,
-                        )
-                        .style(RowStyle::Danger),
+                        Row::new(tr("Clear all notifications"), Control::ClearNotifications)
+                            .style(RowStyle::Danger),
                     );
                 }
                 rows
@@ -2261,7 +2233,7 @@ fn draw_panel(
                 for (dx, dy) in [(0, 0), (5, 0), (0, 5), (5, 5)] {
                     image.rect((x + 10 + dx, y + 12 + dy, 3, 3), ACCENT);
                 }
-                image.text(font, tr("Apps", "アプリ"), (x + 23, 30, x + w), 13.0, INK);
+                image.text(font, tr("Apps"), (x + 23, 30, x + w), 13.0, INK);
             }
             Control::Terminal => {
                 image.rounded((x, y, w, h), 7, BUTTON);
@@ -2507,42 +2479,30 @@ fn confirm_text(confirm: Confirm) -> (&'static str, &'static str, &'static str) 
     let action = match confirm {
         Confirm::GameMode => {
             return (
-                tr("Start game mode?", "ゲームモードを始めますか？"),
-                tr(
-                    "Projects are saved and their apps closed, except games.",
-                    "ゲーム以外のプロジェクトを保存して閉じます。",
-                ),
-                tr("Start", "開始"),
+                tr("Start game mode?"),
+                tr("Projects are saved and their apps closed, except games."),
+                tr("Start"),
             )
         }
         Confirm::Power(action) => action,
     };
     match action {
         PowerAction::Logout => (
-            tr("Log out?", "ログアウトしますか？"),
-            tr(
-                "Open applications will close.",
-                "開いているアプリが閉じます。",
-            ),
-            tr("Log out", "ログアウト"),
+            tr("Log out?"),
+            tr("Open applications will close."),
+            tr("Log out"),
         ),
         PowerAction::Reboot => (
-            tr("Restart the computer?", "再起動しますか？"),
-            tr(
-                "Save your work first.",
-                "作業を保存してから実行してください。",
-            ),
-            tr("Restart", "再起動"),
+            tr("Restart the computer?"),
+            tr("Save your work first."),
+            tr("Restart"),
         ),
         PowerAction::PowerOff => (
-            tr("Shut down the computer?", "シャットダウンしますか？"),
-            tr(
-                "Save your work first.",
-                "作業を保存してから実行してください。",
-            ),
-            tr("Shut down", "シャットダウン"),
+            tr("Shut down the computer?"),
+            tr("Save your work first."),
+            tr("Shut down"),
         ),
-        _ => (tr("Continue?", "実行しますか？"), "", tr("OK", "実行")),
+        _ => (tr("Continue?"), "", tr("OK")),
     }
 }
 
@@ -2557,7 +2517,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
         for (rect, control) in popup.controls(sources) {
             let (text, background) = match control {
                 Control::Cancel => (
-                    tr("Cancel", "キャンセル"),
+                    tr("Cancel"),
                     if popup.selected == 0 {
                         SELECTED
                     } else {
@@ -2587,16 +2547,10 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
     let title_end = width - 52;
     match &popup.kind {
         MenuKind::Apps => {
-            image.text(
-                font,
-                tr("Applications", "アプリケーション"),
-                (14, 31, title_end),
-                18.0,
-                INK,
-            );
+            image.text(font, tr("Applications"), (14, 31, title_end), 18.0, INK);
             image.rounded((10, 42, width - 20, 28), 6, PANEL);
             let (text, color) = if popup.query.is_empty() {
-                (tr("Search apps", "アプリを検索"), MUTED)
+                (tr("Search apps"), MUTED)
             } else {
                 (popup.query.as_str(), INK)
             };
@@ -2604,7 +2558,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             if popup.results.is_empty() {
                 image.text(
                     font,
-                    tr("No matching applications", "一致するアプリがありません"),
+                    tr("No matching applications"),
                     (17, 105, width - 14),
                     14.0,
                     MUTED,
@@ -2626,7 +2580,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
         MenuKind::Session(project) => {
             image.text(
                 font,
-                &format!("{} {}", tr("Project", "プロジェクト"), project + 1),
+                &format!("{} {}", tr("Project"), project + 1),
                 (16, 32, title_end),
                 19.0,
                 INK,
@@ -2638,42 +2592,30 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             ..
         } => {
             let title = if *choose_project {
-                tr("Move to project", "移動先のプロジェクト")
+                tr("Move to project")
             } else {
                 &task.label
             };
             image.text(font, title, (16, 32, title_end), 19.0, INK);
         }
         MenuKind::Power => {
-            image.text(font, tr("Power", "電源"), (16, 32, title_end), 19.0, INK);
+            image.text(font, tr("Power"), (16, 32, title_end), 19.0, INK);
         }
         MenuKind::Background(_) => {
-            image.text(
-                font,
-                tr("Desktop", "デスクトップ"),
-                (16, 32, title_end),
-                19.0,
-                INK,
-            );
+            image.text(font, tr("Desktop"), (16, 32, title_end), 19.0, INK);
         }
         MenuKind::Clipboard => {
             image.text(
                 font,
-                tr("Clipboard history", "クリップボードの履歴"),
+                tr("Clipboard history"),
                 (16, 32, title_end),
                 19.0,
                 INK,
             );
             let hint = if sources.clipboard.is_empty() {
-                tr(
-                    "Copied text appears here",
-                    "コピーしたテキストがここに表示されます",
-                )
+                tr("Copied text appears here")
             } else {
-                tr(
-                    "Choose an entry to copy it again",
-                    "選ぶと再びコピーされます",
-                )
+                tr("Choose an entry to copy it again")
             };
             image.text(font, hint, (16, 58, width - 16), 13.0, MUTED);
         }
@@ -2687,19 +2629,17 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             );
             let count = sources.notifications.history_len();
             let text = if count == 0 {
-                tr("No notifications", "通知はありません").to_owned()
-            } else if crate::locale::japanese() {
-                format!("通知 {count} 件")
+                tr("No notifications").to_owned()
             } else {
-                format!("{count} notifications")
+                crate::tr!("{count} notifications", count = count)
             };
             image.text(font, &text, (16, 58, width - 16), 13.0, MUTED);
         }
         MenuKind::TrayMenu(_) => {
             let title = if sources.tray_menu.is_some() {
-                tr("Menu", "メニュー")
+                tr("Menu")
             } else {
-                tr("Loading…", "読み込み中…")
+                tr("Loading…")
             };
             image.text(font, title, (16, 32, title_end), 19.0, INK);
         }
@@ -2801,8 +2741,8 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
     for ((x, y, w, h), control) in popup.controls(sources) {
         let text = match control {
             Control::Cancel => "×",
-            Control::Previous => tr("Previous", "前へ"),
-            Control::Next => tr("Next", "次へ"),
+            Control::Previous => tr("Previous"),
+            Control::Next => tr("Next"),
             _ => continue,
         };
         image.rounded((x, y, w, h), 6, BUTTON);

@@ -35,9 +35,9 @@ impl LayoutKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Grid => crate::locale::text("Grid layout", "格子配置"),
-            Self::Master => crate::locale::text("Main and stack layout", "メイン＋スタック配置"),
-            Self::Monocle => crate::locale::text("One window at a time", "1 枚ずつ表示"),
+            Self::Grid => crate::locale::tr("Grid layout"),
+            Self::Master => crate::locale::tr("Main and stack layout"),
+            Self::Monocle => crate::locale::tr("One window at a time"),
         }
     }
 }

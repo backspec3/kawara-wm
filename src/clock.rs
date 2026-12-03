@@ -1,4 +1,4 @@
-use crate::locale::{japanese, text as tr};
+use crate::{locale::tr, tr};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 extern "C" {
@@ -42,76 +42,90 @@ impl LocalTime {
         self.hour * 60 + self.minute
     }
 
-    /// The panel clock, such as `12/1 (火) 21:05` or `Tue Dec 1  21:05`.
+    /// The panel clock, such as `Tue Dec 1  21:05` or, in Japanese, `12/1 (火) 21:05`.
     pub fn panel(&self, twelve_hour: bool) -> String {
+        let minute = format!("{:02}", self.minute);
         let time = if twelve_hour {
             let hour = match self.hour % 12 {
                 0 => 12,
                 hour => hour,
             };
-            let suffix = if self.hour < 12 { "AM" } else { "PM" };
-            if japanese() {
-                format!(
-                    "{}{hour}:{:02}",
-                    if self.hour < 12 { "午前" } else { "午後" },
-                    self.minute
-                )
-            } else {
-                format!("{hour}:{:02} {suffix}", self.minute)
-            }
+            let period = if self.hour < 12 { tr("AM") } else { tr("PM") };
+            // TRANSLATORS: 12-hour clock. {period} is the translation of AM or PM.
+            tr!(
+                "{hour}:{minute} {period}",
+                hour = hour,
+                minute = minute,
+                period = period
+            )
         } else {
-            format!("{:02}:{:02}", self.hour, self.minute)
+            format!("{:02}:{minute}", self.hour)
         };
-        if japanese() {
-            const DAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-            format!(
-                "{}/{} ({}) {time}",
-                self.month,
-                self.day,
-                DAYS[self.weekday as usize % 7]
-            )
-        } else {
-            const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-            const MONTHS: [&str; 12] = [
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-            ];
-            format!(
-                "{} {} {}  {time}",
-                DAYS[self.weekday as usize % 7],
-                MONTHS[(self.month as usize).saturating_sub(1) % 12],
-                self.day
-            )
-        }
+        // TRANSLATORS: Panel clock. {weekday} and {month_name} are the short names;
+        // {month} is the month number, and {time} is the formatted time.
+        tr!(
+            "{weekday} {month_name} {day}  {time}",
+            weekday = self.short_weekday(),
+            month_name = self.short_month(),
+            month = self.month,
+            day = self.day,
+            time = time,
+        )
     }
 
     /// The long date shown above the notification list.
     pub fn date(&self) -> String {
-        if japanese() {
-            const DAYS: [&str; 7] = ["日", "月", "火", "水", "木", "金", "土"];
-            format!(
-                "{}年{}月{}日 {}曜日",
-                self.year,
-                self.month,
-                self.day,
-                DAYS[self.weekday as usize % 7]
-            )
-        } else {
-            const DAYS: [&str; 7] = [
-                "Sunday",
-                "Monday",
-                "Tuesday",
-                "Wednesday",
-                "Thursday",
-                "Friday",
-                "Saturday",
-            ];
-            format!(
-                "{}, {}-{:02}-{:02}",
-                DAYS[self.weekday as usize % 7],
-                self.year,
-                self.month,
-                self.day
-            )
+        // TRANSLATORS: Date above the notification list. {weekday} is the full name;
+        // {month} and {day} are numbers, and {month2} and {day2} have two digits.
+        tr!(
+            "{weekday}, {year}-{month2}-{day2}",
+            weekday = self.weekday_name(),
+            year = self.year,
+            month = self.month,
+            day = self.day,
+            month2 = format!("{:02}", self.month),
+            day2 = format!("{:02}", self.day),
+        )
+    }
+
+    fn short_weekday(&self) -> &'static str {
+        match self.weekday % 7 {
+            0 => tr("Sun"),
+            1 => tr("Mon"),
+            2 => tr("Tue"),
+            3 => tr("Wed"),
+            4 => tr("Thu"),
+            5 => tr("Fri"),
+            _ => tr("Sat"),
+        }
+    }
+
+    fn weekday_name(&self) -> &'static str {
+        match self.weekday % 7 {
+            0 => tr("Sunday"),
+            1 => tr("Monday"),
+            2 => tr("Tuesday"),
+            3 => tr("Wednesday"),
+            4 => tr("Thursday"),
+            5 => tr("Friday"),
+            _ => tr("Saturday"),
+        }
+    }
+
+    fn short_month(&self) -> &'static str {
+        match self.month {
+            1 => tr("Jan"),
+            2 => tr("Feb"),
+            3 => tr("Mar"),
+            4 => tr("Apr"),
+            5 => tr("May"),
+            6 => tr("Jun"),
+            7 => tr("Jul"),
+            8 => tr("Aug"),
+            9 => tr("Sep"),
+            10 => tr("Oct"),
+            11 => tr("Nov"),
+            _ => tr("Dec"),
         }
     }
 
@@ -160,22 +174,9 @@ pub fn within(now: u32, start: u32, end: u32) -> bool {
 pub fn relative(age: Duration) -> String {
     let minutes = age.as_secs() / 60;
     match minutes {
-        0 => tr("now", "たった今").into(),
-        1..=59 => {
-            if japanese() {
-                format!("{minutes}分前")
-            } else {
-                format!("{minutes} min ago")
-            }
-        }
-        _ => {
-            let hours = minutes / 60;
-            if japanese() {
-                format!("{hours}時間前")
-            } else {
-                format!("{hours} h ago")
-            }
-        }
+        0 => tr("now").into(),
+        1..=59 => tr!("{minutes} min ago", minutes = minutes),
+        _ => tr!("{hours} h ago", hours = minutes / 60),
     }
 }
 
