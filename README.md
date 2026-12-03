@@ -1,5 +1,7 @@
 # KawaraWM
 
+[English](README.en.md) | 日本語
+
 KawaraWM は River 0.4系・0.5系で動く Rust 製のタイル型ウィンドウマネージャーです。起動すると各ディスプレイに壁紙とパネルが表示されます。パネルには、アプリ一覧、端末、プロジェクト番号、開いている窓の一覧、トレイ、クイック設定、バッテリー、時計、電源ボタンが並びます。
 
 ディスプレイはすべて同じプロジェクトを表示します。起動時はプロジェクト1です。通常の窓はプロジェクト・ディスプレイごとに開いた順に自動配置されます。配置は「格子」「メイン＋スタック」「1 枚ずつ表示」から選べます。窓を開閉したり、別のプロジェクトやディスプレイへ送ったりすると、自動で並び直します。
@@ -46,9 +48,9 @@ river -version
 ./scripts/start-desktop --nested
 ```
 
-### 日本語表示と入力
+### 表示言語と日本語入力
 
-日本語ロケールではパネルやメニューを日本語で表示し、翻訳があるアプリ名も日本語になります。日本語の文字を描画するには Noto Sans JP などの日本語フォントをインストールしてください。
+パネル、メニュー、通知、設定画面は、ロケールに合わせて英語か日本語で表示します。アプリ名は KawaraWM の翻訳の有無にかかわらず、ロケールに合った名前を表示します。言語の選び方と翻訳の追加方法は [翻訳](#翻訳) を参照してください。日本語の文字を描画するには Noto Sans JP などの日本語フォントをインストールしてください。
 
 Fedora コンテナで Mozc による日本語入力を使う場合は、次のパッケージをインストールします。
 
@@ -237,6 +239,25 @@ KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored   # �
 
 `smoke-test` には River が必要です。`foot` があれば窓の配置とルール、`gdbus` があれば D-Bus のサービスも確かめます。`KAWARAWM_DEBUG=1` を付けて起動すると、窓の配置の変化をログに書きます。
 
+## 翻訳
+
+表示言語は gettext と同じ規則で決めます。`LANGUAGE`（`ja:en` のようにコロン区切りで複数指定可）を優先し、なければ `LC_ALL`・`LC_MESSAGES`・`LANG` を見ます。`pt_BR` の翻訳がなければ `pt` を探し、どれもなければ英語で表示します。ロケールが `C` の場合は `LANGUAGE` を無視します。
+
+翻訳は [po/](po/) にある gettext の PO ファイルで、ビルド時に KawaraWM に組み込みます。ソースでは英語の文を `tr("…")`、値を含む文を `tr!("{count} windows", count = n)` のように書きます。
+
+新しい言語を追加する手順:
+
+1. `scripts/update-translations --init de` で `po/de.po` を作る（`de` は言語コード。地域を分けるなら `pt_BR`）
+2. `po/de.po` の各 `msgstr` に訳を書く。`{count}` などの名前はそのまま残し、語順は変えてよい。`#.` で始まる行は翻訳者向けの説明
+3. [src/locale.rs](src/locale.rs) の `CATALOGS` に `("de", include_str!("../po/de.po"))` を足す
+4. `cargo test` で、訳に誤った名前がないか確かめる
+
+文言を変えたり足したりしたら `scripts/update-translations` を実行します。テンプレートの [po/kawarawm.pot](po/kawarawm.pot) と各言語の PO を更新し、訳の済んでいない文を空欄で追加します。日本語訳が欠けているとテストが失敗します。訳のない文は英語で表示します。複数形の区別には対応していません。また、文字の描画は左から右へ並べるだけなので、アラビア語などの右から左へ書く言語や、文字の合成が必要な文字体系は正しく表示できません。
+
 ## プロトコル
 
 同梱XMLは River の [ウィンドウ管理プロトコル](https://codeberg.org/river/river/src/tag/v0.4.1/protocol/river-window-management-v1.xml) と [キーボードショートカットプロトコル](https://codeberg.org/river/river/src/tag/v0.4.1/protocol/river-xkb-bindings-v1.xml)（v0.4.1）、および v0.5.1 の [layer-shell 連携](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-layer-shell-v1.xml)・[入力デバイス管理](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-input-management-v1.xml)・[libinput 設定](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-libinput-config-v1.xml)・[xkb 設定](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-xkb-config-v1.xml) です。いずれも配布元の MIT ライセンス表記を保持しています。v0.5 のプロトコルは River が対応している場合だけ使い、River 0.4系では該当機能（キーボード・タッチパッドの設定、layer-shell の領域）を使わずに動きます。
+
+## ライセンス
+
+[MIT ライセンス](LICENSE)です。同梱の River のプロトコル XML は、それぞれのファイルにある MIT ライセンスに従います。
