@@ -16,7 +16,7 @@ use std::{
     sync::mpsc::{self, Sender},
     thread,
 };
-use toml_edit::{value, DocumentMut, Item, Table};
+use toml_edit::{value, Array, ArrayOfTables, DocumentMut, Item, Table};
 
 pub const APP_ID: &str = "io.github.backspec3.KawaraWM.Settings";
 
@@ -24,6 +24,7 @@ pub const APP_ID: &str = "io.github.backspec3.KawaraWM.Settings";
 pub enum Page {
     Current,
     Wallpaper,
+    Display,
     Shortcuts,
 }
 
@@ -32,6 +33,7 @@ impl Page {
         match self {
             Self::Current => "",
             Self::Wallpaper => "wallpaper",
+            Self::Display => "display",
             Self::Shortcuts => "shortcuts",
         }
     }
@@ -61,6 +63,8 @@ pub enum Request {
 
 pub enum Message {
     Request(Request),
+    /// wlr-randr finished applying the display page; an error when it refused.
+    DisplaysApplied(Option<String>),
     Closed(bool),
 }
 
@@ -146,6 +150,7 @@ pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value 
         "variant": config.keyboard.variant, "options": config.keyboard.options,
         "numlock": config.keyboard.numlock, "repeat_rate": config.keyboard.repeat_rate,
         "repeat_delay": config.keyboard.repeat_delay, "bindings": binding_list(config),
+        "display_settings": config.commands.display_settings,
     })
 }
 
@@ -175,6 +180,59 @@ fn update_table<'a>(
     }
     item.as_table_like_mut()
         .ok_or_else(|| format!("Invalid [{section}] table"))
+}
+
+/// Writes each display's settings into its `[[output]]` table, adding one when needed.
+fn set_outputs(
+    document: &mut DocumentMut,
+    outputs: Vec<config::OutputConfig>,
+) -> Result<(), String> {
+    let item = &mut document["output"];
+    if item.is_none() {
+        *item = Item::ArrayOfTables(ArrayOfTables::new());
+    }
+    let tables = item
+        .as_array_of_tables_mut()
+        .ok_or("Invalid [[output]] list")?;
+    for output in outputs {
+        output.validate()?;
+        let matching: Vec<usize> = tables
+            .iter()
+            .enumerate()
+            .filter(|(_, table)| table.get("name").and_then(Item::as_str) == Some(&output.name))
+            .map(|(index, _)| index)
+            .collect();
+        for &index in matching.iter().skip(1).rev() {
+            tables.remove(index);
+        }
+        let table = match matching.first() {
+            Some(&index) => tables.get_mut(index).unwrap(),
+            None => {
+                tables.push(Table::new());
+                tables.get_mut(tables.len() - 1).unwrap()
+            }
+        };
+        table.insert("name", value(output.name.as_str()));
+        let mut set = |key: &str, item: Option<Item>| match item {
+            Some(item) => {
+                table.insert(key, item);
+            }
+            None => {
+                table.remove(key);
+            }
+        };
+        set("enabled", output.enabled.map(value));
+        set("mode", output.mode.as_deref().map(value));
+        set("scale", output.scale.map(value));
+        set(
+            "position",
+            output
+                .position
+                .map(|[x, y]| value(Array::from_iter([i64::from(x), i64::from(y)]))),
+        );
+        set("transform", output.transform.as_deref().map(value));
+    }
+    Ok(())
 }
 
 fn set_text(table: &mut dyn toml_edit::TableLike, key: &str, text: Option<&str>) {
@@ -236,6 +294,10 @@ pub fn edit(
                     table.insert(&key, value(v.as_bool().ok_or("Expected a boolean")?));
                 }
             }
+            ("display", "outputs") => set_outputs(
+                &mut document,
+                serde_json::from_value(v).map_err(|e| e.to_string())?,
+            )?,
             ("keyboard" | "shortcuts", "bindings") => {
                 let changes: Vec<(String, String)> =
                     serde_json::from_value(v).map_err(|e| e.to_string())?;
@@ -314,12 +376,44 @@ mod tests {
     fn shortcut_edit_preserves_unrelated_configuration() {
         let source =
             "# Keep this comment\n[general]\ngap = 12\n[bindings]\n\"Super+Z\" = \"lock\"\n";
-        let changes = BTreeMap::from([("bindings".into(), json!([["Super+Q", "Super+e"]]))]);
+        let changes = BTreeMap::from([("bindings".into(), json!([["Super+Q", "Super+w"]]))]);
         let (updated, config) = edit(source, "shortcuts", changes, false).unwrap();
         assert!(updated.contains("# Keep this comment\n[general]\ngap = 12"));
         assert_eq!(config.bindings["Super+Z"], "lock");
         assert_eq!(config.bindings["Super+Q"], "none");
-        assert_eq!(config.bindings["Super+e"], "close");
+        assert_eq!(config.bindings["Super+w"], "close");
+    }
+
+    #[test]
+    fn display_edit_updates_one_output_table() {
+        let source = "[general]\ngap = 4\n\n[[output]]\nname = \"DP-1\"\nscale = 2.0\n\n[[output]]\nname = \"HDMI-A-1\"\nmode = \"1280x1024\"\n";
+        let changes = BTreeMap::from([(
+            "outputs".into(),
+            json!([
+                {"name": "HDMI-A-1", "enabled": true, "mode": "1920x1080@59.939",
+                 "scale": 1.25, "position": [1920, 0], "transform": "90"},
+                {"name": "eDP-1", "enabled": false},
+            ]),
+        )]);
+        let (updated, config) = edit(source, "display", changes, false).unwrap();
+        assert!(updated.contains("[general]\ngap = 4"));
+        assert_eq!(config.outputs.len(), 3);
+        assert_eq!(config.outputs[0].scale, Some(2.0));
+        let hdmi = &config.outputs[1];
+        assert_eq!(hdmi.mode.as_deref(), Some("1920x1080@59.939"));
+        assert_eq!(hdmi.position, Some([1920, 0]));
+        assert_eq!(hdmi.transform.as_deref(), Some("90"));
+        assert_eq!(config.outputs[2].enabled, Some(false));
+        assert_eq!(config.outputs[2].mode, None);
+    }
+
+    #[test]
+    fn display_edit_rejects_an_invalid_mode() {
+        let changes =
+            BTreeMap::from([("outputs".into(), json!([{"name": "DP-1", "mode": "big"}]))]);
+        assert!(edit("", "display", changes, false)
+            .unwrap_err()
+            .contains("invalid mode"));
     }
 
     #[test]

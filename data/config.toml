@@ -85,9 +85,11 @@
 # app_id = "firefox*"
 # project = 2
 
-# Displays (applied with wlr-randr)
+# Displays (applied with wlr-randr). The Display page in Settings writes these.
 # [[output]]
 # name = "eDP-1"
-# scale = 1.5
+# enabled = true
 # mode = "1920x1080@60"
+# scale = 1.5
 # position = [0, 0]
+# transform = "normal"     # normal / 90 / 180 / 270 / flipped / flipped-90 / flipped-180 / flipped-270

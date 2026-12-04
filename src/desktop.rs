@@ -100,7 +100,6 @@ pub enum Control {
     ClearNotifications,
     ToggleDnd,
     ToggleNightLight,
-    DisplaySettings,
     Settings(settings::Page),
     BackgroundMenu(Point),
     EditConfig,
@@ -848,7 +847,10 @@ impl Menu {
                     Row::new(tr("Game mode"), Control::GameMode)
                         .style(RowStyle::Toggle(sources.game_mode)),
                 );
-                rows.push(Row::new(tr("Display settings…"), Control::DisplaySettings));
+                rows.push(Row::new(
+                    tr("Display settings…"),
+                    Control::Settings(settings::Page::Display),
+                ));
                 rows.push(Row::new(tr("Edit configuration…"), Control::EditConfig));
                 let now = Instant::now();
                 let mut history = sources.notifications.history().peekable();

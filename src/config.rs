@@ -444,7 +444,51 @@ pub struct OutputConfig {
     pub transform: Option<String>,
 }
 
+pub const TRANSFORMS: &[&str] = &[
+    "normal",
+    "90",
+    "180",
+    "270",
+    "flipped",
+    "flipped-90",
+    "flipped-180",
+    "flipped-270",
+];
+
 impl OutputConfig {
+    /// Rejects values wlr-randr would refuse, so a bad entry is not saved.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("A display needs a name".into());
+        }
+        if let Some(scale) = self.scale {
+            if !(0.25..=8.0).contains(&scale) {
+                return Err(format!("{}: scale must be 0.25–8", self.name));
+            }
+        }
+        if let Some(transform) = &self.transform {
+            if !TRANSFORMS.contains(&transform.as_str()) {
+                return Err(format!("{}: unknown rotation {transform}", self.name));
+            }
+        }
+        if let Some(mode) = &self.mode {
+            let (size, refresh) = mode.split_once('@').unwrap_or((mode, ""));
+            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+            let size_ok = size
+                .split_once('x')
+                .is_some_and(|(width, height)| digits(width) && digits(height));
+            let refresh = refresh.strip_suffix("Hz").unwrap_or(refresh);
+            let refresh_ok = !mode.contains('@')
+                || refresh
+                    .parse::<f64>()
+                    .is_ok_and(|rate| rate > 0.0 && rate < 1000.0);
+            if !size_ok || !refresh_ok {
+                return Err(format!("{}: invalid mode {mode}", self.name));
+            }
+        }
+        Ok(())
+    }
+
     pub fn wlr_randr_args(&self) -> Vec<String> {
         let mut args = vec!["--output".into(), self.name.clone()];
         if self.enabled == Some(false) {

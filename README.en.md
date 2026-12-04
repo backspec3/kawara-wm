@@ -197,6 +197,7 @@ The settings apps can be installed separately. When running from Distrobox, inst
 The gear on the panel or **Super+,** opens **KawaraWM Settings**. Right-clicking the desktop and choosing **Change wallpaper…** opens the wallpaper page directly. The settings window needs Python 3, PyGObject and GTK 4.
 
 - **Wallpaper**: choose a PNG or JPEG and how it is shown, and preview it on the desktop. **Apply** saves it; a preview alone is undone when the window closes.
+- **Display**: also opens from **Display settings…** in the notification center. Drag the connected displays in the preview to arrange them, and change resolution and refresh rate, scale, rotation, position, and whether each display is on. **Apply** saves them to `[[output]]` in the configuration and applies every display at once with `wlr-randr`. Unless you press **Keep** within 15 seconds, the previous settings come back. **Advanced display settings…** opens `display_settings` from `[commands]` (`wdisplays` by default).
 - **Font**: pick the typeface for the panel and launcher from the installed fonts. The preview shows Japanese as well.
 - **Sound**: changes to the output and input devices, volume and mute take effect immediately. **Open detailed sound settings…** opens `pavucontrol`.
 - **Keyboard**: edit layouts, Num Lock and key repeat. Input device settings need a River 0.5 release that supports them.
@@ -219,7 +220,7 @@ Main sections:
 | `[commands]` | Lock, polkit agent, display settings, screenshot folder, backlight |
 | `[bindings]` | Key bindings, such as `"Super+E" = "spawn nautilus"`; `"none"` disables a key |
 | `[[rule]]` | Per-window rules. Match by `app_id` and `title` (`*` works as a wildcard) and set the project, display, floating, maximized, full screen or size |
-| `[[output]]` | Display resolution, scale, position and rotation, applied with `wlr-randr` |
+| `[[output]]` | Whether a display is on, its resolution, scale, position and rotation, applied with `wlr-randr`. The Display settings page edits these too |
 
 The environment variables `KAWARAWM_TERMINAL`, `KAWARAWM_FONT` and `KAWARAWM_ANIMATIONS=0` take precedence over the configuration file.
 

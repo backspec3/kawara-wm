@@ -436,10 +436,6 @@ msgid "Set two or more layouts in [keyboard] layout to switch"
 msgstr "切り替えるには [keyboard] の layout に 2 つ以上の配列を設定してください"
 
 #: src/main.rs
-msgid "{program} was not found; install it or change display_settings in [commands]"
-msgstr "{program} が見つかりません。インストールするか、設定の [commands] display_settings を変更してください"
-
-#: src/main.rs
 msgid "Clipboard history is not supported"
 msgstr "クリップボードの履歴に対応していません"
 
@@ -504,10 +500,6 @@ msgid "Configuration reloaded"
 msgstr "設定を再読み込みしました"
 
 #: src/main.rs
-msgid "Display configuration needs wlr-randr"
-msgstr "ディスプレイ設定には wlr-randr が必要です"
-
-#: src/main.rs
 msgid "Screenshot saved"
 msgstr "スクリーンショットを保存しました"
 
@@ -518,6 +510,10 @@ msgstr "クリップボードにもコピーしました · クリックで開�
 #: src/main.rs
 msgid "Settings requires Python, PyGObject and GTK 4"
 msgstr "設定画面には Python、PyGObject、GTK 4 が必要です"
+
+#: src/main.rs data/settings.py
+msgid "Display configuration needs wlr-randr"
+msgstr "ディスプレイ設定には wlr-randr が必要です"
 
 #: src/quick.rs
 msgid "Applying…"
@@ -624,6 +620,10 @@ msgid "Wallpaper"
 msgstr "壁紙"
 
 #: data/settings.py
+msgid "Display"
+msgstr "ディスプレイ"
+
+#: data/settings.py
 msgid "Font"
 msgstr "フォント"
 
@@ -702,6 +702,78 @@ msgstr "壁紙を選ぶ"
 #: data/settings.py
 msgid "PNG and JPEG images"
 msgstr "PNG・JPEG画像"
+
+#: data/settings.py
+msgid "Drag a display to arrange it."
+msgstr "ディスプレイをドラッグして配置します。"
+
+#: data/settings.py
+msgid "Use this display"
+msgstr "このディスプレイを使う"
+
+#: data/settings.py
+msgid "Resolution and refresh rate"
+msgstr "解像度とリフレッシュレート"
+
+#: data/settings.py
+msgid "Scale"
+msgstr "倍率"
+
+#: data/settings.py
+msgid "Normal"
+msgstr "標準"
+
+#: data/settings.py
+msgid "Flipped"
+msgstr "反転"
+
+#: data/settings.py
+msgid "Rotation"
+msgstr "回転"
+
+#: data/settings.py
+msgid "Position"
+msgstr "位置"
+
+#: data/settings.py
+msgid "Reload"
+msgstr "再読み込み"
+
+#: data/settings.py
+msgid "Advanced display settings…"
+msgstr "詳細なディスプレイ設定…"
+
+#: data/settings.py
+msgid "Revert"
+msgstr "元に戻す"
+
+#: data/settings.py
+msgid "Keep"
+msgstr "維持する"
+
+#: data/settings.py
+msgid "(recommended)"
+msgstr "（推奨）"
+
+#: data/settings.py
+msgid "{program} was not found; install it or change display_settings in [commands]"
+msgstr "{program} が見つかりません。インストールするか、設定の [commands] display_settings を変更してください"
+
+#: data/settings.py
+msgid "At least one display must stay on"
+msgstr "少なくとも 1 台のディスプレイはオンにしてください"
+
+#: data/settings.py
+msgid "Reverted to the previous display settings"
+msgstr "以前のディスプレイ設定に戻しました"
+
+#: data/settings.py
+msgid "Keep these display settings?"
+msgstr "このディスプレイ設定を維持しますか？"
+
+#: data/settings.py
+msgid "Reverting in {seconds} s unless you keep the new settings."
+msgstr "維持しない場合、{seconds} 秒後に元に戻します。"
 
 #: data/settings.py
 msgid "Panel and launcher"

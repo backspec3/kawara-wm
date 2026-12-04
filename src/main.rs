@@ -432,6 +432,9 @@ struct Wm {
     settings_window: Option<std::sync::mpsc::Sender<serde_json::Value>>,
     settings_requests: Vec<settings::Message>,
     settings_preview: bool,
+    /// The configuration file and its text before the display page saved, restored when
+    /// wlr-randr refuses the new settings.
+    display_rollback: Option<(PathBuf, String)>,
     session_bus: Option<bus::Session>,
     system_bus: Option<bus::System>,
     idle: idle::Idle,
@@ -1783,19 +1786,6 @@ impl Wm {
                 self.desktop.notifications.do_not_disturb ^= true;
                 self.desktop.refresh_popup();
             }
-            Control::DisplaySettings => {
-                self.desktop.close_menu();
-                let command = self.config.commands.display_settings.clone();
-                let program = command.split_whitespace().next().unwrap_or_default();
-                if !apps::executable(program.as_ref()) {
-                    self.desktop.error(io::Error::other(crate::tr!(
-                        "{program} was not found; install it or change display_settings in [commands]",
-                        program = program,
-                    )));
-                } else if let Err(error) = apps::spawn_shell(&command) {
-                    self.desktop.error(error);
-                }
-            }
             Control::EditConfig => {
                 self.desktop.close_menu();
                 match ensure_config_file() {
@@ -2290,24 +2280,16 @@ impl Wm {
             })
             .cloned()
             .collect();
-        for config in pending {
+        for config in &pending {
             self.applied_outputs.insert(config.name.clone());
-            let args = config.wlr_randr_args();
-            let events = self.events.clone();
-            std::thread::spawn(move || {
-                match std::process::Command::new("wlr-randr").args(&args).output() {
-                    Ok(output) if output.status.success() => {}
-                    Ok(output) => events.send(Event::Error(format!(
-                        "wlr-randr: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ))),
-                    Err(error) => events.send(Event::Error(format!(
-                        "{}: wlr-randr: {error}",
-                        locale::tr("Display configuration needs wlr-randr")
-                    ))),
-                }
-            });
         }
+        // One call, so wlr-randr applies every display in the same configuration.
+        let events = self.events.clone();
+        apply_outputs(&pending, move |error| {
+            if let Some(error) = error {
+                events.send(Event::Error(error));
+            }
+        });
     }
 
     fn save_runtime_state(&mut self) {
@@ -3200,6 +3182,37 @@ impl Wm {
                     let _ = self.restore_wallpaper();
                     continue;
                 }
+                Message::DisplaysApplied(error) => {
+                    let available = self.input.keyboard_settings_available();
+                    let rollback = self.display_rollback.take();
+                    let reply = match (error, rollback) {
+                        (None, _) => {
+                            serde_json::json!({"page": "display", "saved": true, "settings": settings::snapshot(&self.config, "display", available)})
+                        }
+                        (Some(error), rollback) => {
+                            // Put the file back so the refused settings do not return at login.
+                            if let Some((path, source)) = rollback {
+                                match settings::write(&path, &source)
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|_| config::parse(&source))
+                                {
+                                    Ok(config) => {
+                                        self.apply_config(config, None);
+                                        self.applied_outputs.extend(
+                                            self.config.outputs.iter().map(|o| o.name.clone()),
+                                        );
+                                    }
+                                    Err(error) => self.desktop.error(io::Error::other(error)),
+                                }
+                            }
+                            serde_json::json!({"page": "display", "error": error, "apply": true})
+                        }
+                    };
+                    if let Some(sender) = &self.settings_window {
+                        let _ = sender.send(reply);
+                    }
+                    continue;
+                }
                 Message::Request(Request::CancelPreview) => {
                     page = "wallpaper";
                     self.restore_wallpaper()
@@ -3209,16 +3222,45 @@ impl Wm {
                     changes,
                 }) => {
                     let available = self.input.keyboard_settings_available();
-                    let edit = (|| -> Result<Config, String> {
+                    let changed_outputs: Vec<String> = changes
+                        .get("outputs")
+                        .and_then(|outputs| outputs.as_array())
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|output| output["name"].as_str().map(str::to_owned))
+                        .collect();
+                    let edit = (|| -> Result<(Config, PathBuf, String), String> {
                         let path = ensure_config_file().map_err(|error| error.to_string())?;
                         let source =
                             fs::read_to_string(&path).map_err(|error| error.to_string())?;
                         let (text, config) = settings::edit(&source, &name, changes, available)?;
                         settings::write(&path, &text).map_err(|error| error.to_string())?;
-                        Ok(config)
+                        Ok((config, path, source))
                     })();
                     let reply = match edit {
-                        Ok(config) => {
+                        Ok((config, path, source)) if name == "display" => {
+                            self.apply_config(config, None);
+                            // Apply only the edited displays now, together; the rest are
+                            // already as configured. The reply waits for wlr-randr.
+                            self.applied_outputs
+                                .extend(self.config.outputs.iter().map(|o| o.name.clone()));
+                            let outputs: Vec<_> = self
+                                .config
+                                .outputs
+                                .iter()
+                                .filter(|output| changed_outputs.contains(&output.name))
+                                .cloned()
+                                .collect();
+                            self.display_rollback = Some((path, source));
+                            let events = self.events.clone();
+                            apply_outputs(&outputs, move |error| {
+                                events.send(Event::Settings(settings::Message::DisplaysApplied(
+                                    error,
+                                )));
+                            });
+                            continue;
+                        }
+                        Ok((config, _, _)) => {
                             self.apply_config(config, None);
                             serde_json::json!({"page": name, "saved": true, "settings": settings::snapshot(&self.config, &name, available)})
                         }
@@ -3247,6 +3289,35 @@ impl Wm {
             mode: self.config.appearance.wallpaper_mode,
         })
     }
+}
+
+/// Runs wlr-randr on a background thread for these displays and reports any error.
+fn apply_outputs(
+    outputs: &[config::OutputConfig],
+    done: impl FnOnce(Option<String>) + Send + 'static,
+) {
+    if outputs.is_empty() {
+        return done(None);
+    }
+    let args: Vec<String> = outputs
+        .iter()
+        .flat_map(config::OutputConfig::wlr_randr_args)
+        .collect();
+    std::thread::spawn(move || {
+        done(
+            match std::process::Command::new("wlr-randr").args(&args).output() {
+                Ok(output) if output.status.success() => None,
+                Ok(output) => Some(format!(
+                    "wlr-randr: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )),
+                Err(error) => Some(format!(
+                    "{}: wlr-randr: {error}",
+                    locale::tr("Display configuration needs wlr-randr")
+                )),
+            },
+        )
+    });
 }
 
 fn debug_enabled() -> bool {
@@ -3936,6 +4007,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         event_queue,
         settings_window: None,
         settings_requests: Vec::new(),
+        display_rollback: None,
         settings_preview: false,
         session_bus,
         system_bus,

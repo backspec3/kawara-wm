@@ -436,10 +436,6 @@ msgid "Set two or more layouts in [keyboard] layout to switch"
 msgstr ""
 
 #: src/main.rs
-msgid "{program} was not found; install it or change display_settings in [commands]"
-msgstr ""
-
-#: src/main.rs
 msgid "Clipboard history is not supported"
 msgstr ""
 
@@ -504,10 +500,6 @@ msgid "Configuration reloaded"
 msgstr ""
 
 #: src/main.rs
-msgid "Display configuration needs wlr-randr"
-msgstr ""
-
-#: src/main.rs
 msgid "Screenshot saved"
 msgstr ""
 
@@ -517,6 +509,10 @@ msgstr ""
 
 #: src/main.rs
 msgid "Settings requires Python, PyGObject and GTK 4"
+msgstr ""
+
+#: src/main.rs data/settings.py
+msgid "Display configuration needs wlr-randr"
 msgstr ""
 
 #: src/quick.rs
@@ -624,6 +620,10 @@ msgid "Wallpaper"
 msgstr ""
 
 #: data/settings.py
+msgid "Display"
+msgstr ""
+
+#: data/settings.py
 msgid "Font"
 msgstr ""
 
@@ -701,6 +701,78 @@ msgstr ""
 
 #: data/settings.py
 msgid "PNG and JPEG images"
+msgstr ""
+
+#: data/settings.py
+msgid "Drag a display to arrange it."
+msgstr ""
+
+#: data/settings.py
+msgid "Use this display"
+msgstr ""
+
+#: data/settings.py
+msgid "Resolution and refresh rate"
+msgstr ""
+
+#: data/settings.py
+msgid "Scale"
+msgstr ""
+
+#: data/settings.py
+msgid "Normal"
+msgstr ""
+
+#: data/settings.py
+msgid "Flipped"
+msgstr ""
+
+#: data/settings.py
+msgid "Rotation"
+msgstr ""
+
+#: data/settings.py
+msgid "Position"
+msgstr ""
+
+#: data/settings.py
+msgid "Reload"
+msgstr ""
+
+#: data/settings.py
+msgid "Advanced display settings…"
+msgstr ""
+
+#: data/settings.py
+msgid "Revert"
+msgstr ""
+
+#: data/settings.py
+msgid "Keep"
+msgstr ""
+
+#: data/settings.py
+msgid "(recommended)"
+msgstr ""
+
+#: data/settings.py
+msgid "{program} was not found; install it or change display_settings in [commands]"
+msgstr ""
+
+#: data/settings.py
+msgid "At least one display must stay on"
+msgstr ""
+
+#: data/settings.py
+msgid "Reverted to the previous display settings"
+msgstr ""
+
+#: data/settings.py
+msgid "Keep these display settings?"
+msgstr ""
+
+#: data/settings.py
+msgid "Reverting in {seconds} s unless you keep the new settings."
 msgstr ""
 
 #: data/settings.py

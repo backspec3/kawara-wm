@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -44,6 +46,63 @@ def sound_devices(text):
     return devices
 
 
+# wlr-randr transform names and how the page shows them.
+TRANSFORMS = ["normal", "90", "180", "270", "flipped", "flipped-90", "flipped-180", "flipped-270"]
+DISPLAY_FIELDS = ("enabled", "mode", "scale", "x", "y", "transform")
+KEEP_SECONDS = 15
+
+
+def read_displays():
+    """Connected displays as wlr-randr reports them, with the mode in config syntax."""
+    result = subprocess.run(["wlr-randr", "--json"], capture_output=True, text=True,
+                            timeout=5, check=False)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "wlr-randr failed")
+    displays = []
+    for head in json.loads(result.stdout):
+        modes, current = {}, None
+        for mode in head.get("modes", []):
+            key = f"{mode['width']}x{mode['height']}@{mode['refresh']:.3f}"
+            modes.setdefault(key, (mode["width"], mode["height"], mode["refresh"], mode.get("preferred", False)))
+            if mode.get("current"):
+                current = key
+        preferred = next((key for key, mode in modes.items() if mode[3]), next(iter(modes), None))
+        position = head.get("position") or {}
+        description = head.get("description") or ""
+        displays.append({
+            "name": head["name"],
+            "description": description.removesuffix(f" ({head['name']})").strip(),
+            "modes": dict(sorted(modes.items(), key=lambda item: (-item[1][0] * item[1][1], -item[1][2]))),
+            "enabled": bool(head.get("enabled")),
+            "mode": current or preferred,
+            "scale": round(float(head.get("scale") or 1.0), 3),
+            "x": int(position.get("x", 0)),
+            "y": int(position.get("y", 0)),
+            "transform": head.get("transform") or "normal",
+        })
+    return displays
+
+
+def logical_size(display):
+    """Width and height in desktop coordinates, after rotation and scale."""
+    width, height, _refresh, _preferred = display["modes"].get(display["mode"], (1920, 1080, 0, False))
+    if display["transform"].endswith(("90", "270")):
+        width, height = height, width
+    scale = display["scale"] or 1
+    return round(width / scale), round(height / scale)
+
+
+def display_change(display):
+    """The [[output]] entry the window manager saves for this display."""
+    if not display["enabled"]:
+        return {"name": display["name"], "enabled": False}
+    change = {"name": display["name"], "enabled": True, "scale": display["scale"],
+              "position": [display["x"], display["y"]], "transform": display["transform"]}
+    if display["mode"]:
+        change["mode"] = display["mode"]
+    return change
+
+
 class Settings:
     def __init__(self, app, initial):
         self.initial = initial
@@ -56,6 +115,16 @@ class Settings:
         self.binding_edits = {}
         self.status = {}
         self.apply_buttons = {}
+        self.displays = []
+        self.display_live = []
+        self.display_index = 0
+        self.display_updating = False
+        self.display_reading = False
+        self.display_previous = None
+        self.display_reverting = False
+        self.display_countdown = None
+        self.display_timer = None
+        self.drag = None
         self.window = Gtk.ApplicationWindow(application=app, title=tr("KawaraWM Settings"))
         self.window.set_default_size(670, 550)
         self.window.connect("close-request", self.close)
@@ -69,6 +138,7 @@ class Settings:
         self.pages = {}
         for name, title, build in [
             ("wallpaper", tr("Wallpaper"), self.wallpaper),
+            ("display", tr("Display"), self.display),
             ("font", tr("Font"), self.font),
             ("sound", tr("Sound"), self.sound),
             ("keyboard", tr("Keyboard"), self.keyboard),
@@ -90,6 +160,8 @@ class Settings:
     def show(self, page):
         if page in self.pages:
             self.notebook.set_current_page(self.pages[page])
+        if page == "display" and not self.display_dirty():
+            self.refresh_displays()
         if page == "shortcuts":
             self.search.set_text("")
             self.shortcut_scroll.get_vadjustment().set_value(0)
@@ -101,8 +173,13 @@ class Settings:
             send("cancel_preview")
         if index == self.pages["sound"]:
             GLib.idle_add(self.refresh_sound_once)
+        if index == self.pages["display"] and not self.display_dirty():
+            self.refresh_displays()
 
     def close(self, _window):
+        if self.display_countdown is not None:
+            # Closing the window does not count as confirming the new display settings.
+            self.revert_displays()
         if self.wallpaper_dialog is not None:
             self.wallpaper_dialog.destroy()
             self.wallpaper_dialog = None
@@ -171,6 +248,8 @@ class Settings:
                 self.font_current.set_label(self.initial.get("font") or tr("System default"))
         else:
             self.status[page].set_label("")
+        if page == "display":
+            self.display_response(response)
         return False
 
     def wallpaper(self, page):
@@ -230,6 +309,312 @@ class Settings:
         self.apply("wallpaper", {key: value for key, value in {
             "wallpaper": self.wallpaper_path, "wallpaper_mode": self.wallpaper_mode.get_active_id(),
         }.items() if value != (self.initial[key] or "")})
+
+    def display(self, page):
+        self.display_area = Gtk.DrawingArea(content_height=190, hexpand=True)
+        self.display_area.set_draw_func(self.draw_displays)
+        drag = Gtk.GestureDrag()
+        drag.connect("drag-begin", self.drag_begin)
+        drag.connect("drag-update", self.drag_update)
+        drag.connect("drag-end", lambda *_args: setattr(self, "drag", None))
+        self.display_area.add_controller(drag)
+        frame = Gtk.Frame(child=self.display_area)
+        page.append(frame)
+        page.append(Gtk.Label(label=tr("Drag a display to arrange it."), xalign=0,
+                              css_classes=["dim-label"]))
+        self.display_select = Gtk.ComboBoxText()
+        self.display_select.connect("changed", self.select_display)
+        self.labeled(page, tr("Display"), self.display_select)
+        self.display_enabled = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.display_enabled.connect("notify::active", self.edit_display, "enabled")
+        self.labeled(page, tr("Use this display"), self.display_enabled)
+        self.display_mode = Gtk.ComboBoxText()
+        self.display_mode.connect("changed", self.edit_display, "mode")
+        self.labeled(page, tr("Resolution and refresh rate"), self.display_mode)
+        self.display_scale = Gtk.SpinButton.new_with_range(0.5, 4, 0.25)
+        self.display_scale.set_digits(2)
+        self.display_scale.connect("value-changed", self.edit_display, "scale")
+        self.labeled(page, tr("Scale"), self.display_scale)
+        self.display_transform = Gtk.ComboBoxText()
+        for key, title in zip(TRANSFORMS, [
+                tr("Normal"), "90°", "180°", "270°", tr("Flipped"),
+                tr("Flipped") + " 90°", tr("Flipped") + " 180°", tr("Flipped") + " 270°"]):
+            self.display_transform.append(key, title)
+        self.display_transform.connect("changed", self.edit_display, "transform")
+        self.labeled(page, tr("Rotation"), self.display_transform)
+        position = Gtk.Box(spacing=6)
+        self.display_x = Gtk.SpinButton.new_with_range(-32768, 32767, 1)
+        self.display_y = Gtk.SpinButton.new_with_range(-32768, 32767, 1)
+        for axis, spin in (("x", self.display_x), ("y", self.display_y)):
+            spin.connect("value-changed", self.edit_display, axis)
+            position.append(Gtk.Label(label=axis.upper()))
+            position.append(spin)
+        self.labeled(page, tr("Position"), position)
+        self.display_controls = [self.display_select, self.display_enabled, self.display_mode,
+                                 self.display_scale, self.display_transform, position]
+        buttons = Gtk.Box(spacing=10)
+        buttons.append(self.button(tr("Reload"), self.refresh_displays))
+        buttons.append(self.button(tr("Advanced display settings…"), self.advanced_displays))
+        page.append(buttons)
+        self.display_keep = Gtk.Box(spacing=10, visible=False)
+        self.display_keep_label = Gtk.Label(xalign=0, wrap=True, hexpand=True)
+        self.display_keep.append(self.display_keep_label)
+        self.display_keep.append(self.button(tr("Revert"), self.revert_displays))
+        keep = self.button(tr("Keep"), self.keep_displays)
+        keep.add_css_class("suggested-action")
+        self.display_keep.append(keep)
+        page.append(self.display_keep)
+        self.footer(page, "display", self.apply_displays)
+        self.show_display_controls()
+
+    def display_dirty(self):
+        return self.displays != self.display_live
+
+    def refresh_displays(self):
+        if self.display_reading:
+            return
+        self.display_reading = True
+        def read():
+            try:
+                displays, error = read_displays(), ""
+            except FileNotFoundError:
+                displays, error = [], tr("Display configuration needs wlr-randr")
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError,
+                    subprocess.SubprocessError) as failure:
+                displays, error = [], str(failure)
+            GLib.idle_add(self.update_displays, displays, error)
+        threading.Thread(target=read, daemon=True).start()
+
+    def update_displays(self, displays, error):
+        self.display_reading = False
+        name = self.displays[self.display_index]["name"] if self.displays else None
+        self.display_live = displays
+        self.displays = [dict(display) for display in displays]
+        names = [display["name"] for display in displays]
+        self.display_index = names.index(name) if name in names else 0
+        self.display_updating = True
+        self.display_select.remove_all()
+        for display in displays:
+            label = display["name"] + (f" — {display['description']}" if display["description"] else "")
+            self.display_select.append(display["name"], label)
+        self.display_updating = False
+        self.show_display_controls()
+        if error:
+            self.status["display"].set_label(error)
+        return False
+
+    def show_display_controls(self):
+        display = self.displays[self.display_index] if self.displays else None
+        for widget in self.display_controls:
+            widget.set_sensitive(display is not None)
+        self.apply_buttons["display"].set_sensitive(display is not None)
+        self.display_area.queue_draw()
+        if display is None:
+            return
+        self.display_updating = True
+        self.display_select.set_active_id(display["name"])
+        self.display_enabled.set_active(display["enabled"])
+        self.display_mode.remove_all()
+        for key, (width, height, refresh, preferred) in display["modes"].items():
+            label = f"{width} × {height}   {refresh:.2f} Hz"
+            self.display_mode.append(key, label + ("   " + tr("(recommended)") if preferred else ""))
+        self.display_mode.set_active_id(display["mode"])
+        self.display_scale.set_value(display["scale"])
+        self.display_transform.set_active_id(display["transform"])
+        self.display_x.set_value(display["x"])
+        self.display_y.set_value(display["y"])
+        for widget in self.display_controls[2:]:
+            widget.set_sensitive(display["enabled"])
+        self.display_updating = False
+
+    def select_display(self, box):
+        if self.display_updating or box.get_active() < 0:
+            return
+        self.display_index = box.get_active()
+        self.show_display_controls()
+
+    def edit_display(self, widget, *args):
+        if self.display_updating or not self.displays:
+            return
+        field = args[-1]
+        display = self.displays[self.display_index]
+        if field == "enabled":
+            display["enabled"] = widget.get_active()
+        elif field in ("mode", "transform"):
+            if widget.get_active_id() is None:
+                return
+            display[field] = widget.get_active_id()
+        elif field == "scale":
+            display["scale"] = round(widget.get_value(), 3)
+        else:
+            display[field] = widget.get_value_as_int()
+        self.status["display"].set_label("")
+        if field == "enabled":
+            self.show_display_controls()
+        self.display_area.queue_draw()
+
+    def preview_geometry(self, width, height):
+        """Scale and offset that fit every enabled display into the preview area."""
+        shown = [display for display in self.displays if display["enabled"]]
+        if not shown:
+            return None
+        boxes = [(d["x"], d["y"], *logical_size(d)) for d in shown]
+        left = min(x for x, _y, _w, _h in boxes)
+        top = min(y for _x, y, _w, _h in boxes)
+        right = max(x + w for x, _y, w, _h in boxes)
+        bottom = max(y + h for _x, y, _w, h in boxes)
+        margin = 16
+        factor = min((width - 2 * margin) / max(right - left, 1),
+                     (height - 2 * margin) / max(bottom - top, 1))
+        offset_x = (width - (right - left) * factor) / 2 - left * factor
+        offset_y = (height - (bottom - top) * factor) / 2 - top * factor
+        return factor, offset_x, offset_y
+
+    def draw_displays(self, _area, cr, width, height):
+        geometry = self.preview_geometry(width, height)
+        if geometry is None:
+            return
+        factor, offset_x, offset_y = geometry
+        cr.select_font_face("Sans")
+        cr.set_font_size(13)
+        for index, display in enumerate(self.displays):
+            if not display["enabled"]:
+                continue
+            w, h = logical_size(display)
+            x, y = offset_x + display["x"] * factor, offset_y + display["y"] * factor
+            selected = index == self.display_index
+            cr.rectangle(x + 1, y + 1, w * factor - 2, h * factor - 2)
+            cr.set_source_rgba(*((0.21, 0.52, 0.89, 0.85) if selected else (0.5, 0.5, 0.55, 0.6)))
+            cr.fill_preserve()
+            cr.set_source_rgb(0.1, 0.1, 0.12)
+            cr.set_line_width(1)
+            cr.stroke()
+            extents = cr.text_extents(display["name"])
+            cr.move_to(x + (w * factor - extents.width) / 2, y + (h * factor + extents.height) / 2)
+            cr.set_source_rgb(1, 1, 1)
+            cr.show_text(display["name"])
+
+    def drag_begin(self, gesture, start_x, start_y):
+        area = self.display_area
+        geometry = self.preview_geometry(area.get_width(), area.get_height())
+        if geometry is None:
+            return
+        factor, offset_x, offset_y = geometry
+        for index, display in enumerate(self.displays):
+            w, h = logical_size(display)
+            x, y = offset_x + display["x"] * factor, offset_y + display["y"] * factor
+            if display["enabled"] and x <= start_x <= x + w * factor and y <= start_y <= y + h * factor:
+                self.display_index = index
+                # The preview scale is fixed during a drag so the display follows the pointer.
+                self.drag = (index, display["x"], display["y"], factor)
+                self.show_display_controls()
+                return
+        gesture.set_state(Gtk.EventSequenceState.DENIED)
+
+    def drag_update(self, _gesture, dx, dy):
+        if self.drag is None:
+            return
+        index, start_x, start_y, factor = self.drag
+        display = self.displays[index]
+        w, h = logical_size(display)
+        x, y = start_x + dx / factor, start_y + dy / factor
+        reach = 12 / factor
+        def snap(value, size, edges):
+            best = None
+            for edge in edges:
+                for candidate in (edge, edge - size):
+                    if abs(candidate - value) <= reach and (best is None or abs(candidate - value) < abs(best - value)):
+                        best = candidate
+            return value if best is None else best
+        others = [(d["x"], d["y"], *logical_size(d)) for i, d in enumerate(self.displays)
+                  if i != index and d["enabled"]]
+        x = snap(x, w, [edge for ox, _oy, ow, _oh in others for edge in (ox, ox + ow)])
+        y = snap(y, h, [edge for _ox, oy, _ow, oh in others for edge in (oy, oy + oh)])
+        display["x"], display["y"] = round(x), round(y)
+        self.show_display_controls()
+
+    def advanced_displays(self):
+        command = self.initial.get("display_settings") or "wdisplays"
+        program = (shlex.split(command) or [""])[0]
+        if not shutil.which(program):
+            self.status["display"].set_label(
+                tr("{program} was not found; install it or change display_settings in [commands]")
+                .format(program=program))
+            return
+        subprocess.Popen(["sh", "-c", command], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, start_new_session=True)
+
+    def send_displays(self, displays):
+        self.apply_buttons["display"].set_sensitive(False)
+        send("apply", page="display", changes={"outputs": [display_change(d) for d in displays]})
+
+    def apply_displays(self):
+        if self.display_countdown is not None:
+            self.keep_displays()
+        if not any(display["enabled"] for display in self.displays):
+            self.status["display"].set_label(tr("At least one display must stay on"))
+            return
+        shown = [display for display in self.displays if display["enabled"]]
+        left = min(display["x"] for display in shown)
+        top = min(display["y"] for display in shown)
+        for display in self.displays:
+            # Keep the desktop's top-left corner at 0,0.
+            display["x"] -= left
+            display["y"] -= top
+        live = {display["name"]: display for display in self.display_live}
+        changed = [display for display in self.displays
+                   if any(display[key] != live.get(display["name"], {}).get(key) for key in DISPLAY_FIELDS)]
+        if not changed:
+            self.show_display_controls()
+            self.status["display"].set_label(tr("No changes"))
+            return
+        self.display_previous = [dict(live[display["name"]]) for display in changed if display["name"] in live]
+        self.send_displays(changed)
+
+    def display_response(self, response):
+        reverting, self.display_reverting = self.display_reverting, False
+        if not response.get("saved"):
+            # Keep the edits so they can be corrected; the window manager restored the file.
+            self.display_previous = None
+            return
+        if reverting:
+            self.status["display"].set_label(tr("Reverted to the previous display settings"))
+        elif self.display_previous:
+            self.display_countdown = KEEP_SECONDS
+            self.display_keep.set_visible(True)
+            self.status["display"].set_label(tr("Keep these display settings?"))
+            self.tick_display_countdown()
+            self.display_timer = GLib.timeout_add_seconds(1, self.tick_display_countdown)
+        # wlr-randr has applied the change; show what the displays now use.
+        GLib.timeout_add(600, lambda: self.refresh_displays() and False)
+
+    def tick_display_countdown(self):
+        if self.display_countdown <= 0:
+            self.display_timer = None
+            self.revert_displays()
+            return False
+        self.display_keep_label.set_label(
+            tr("Reverting in {seconds} s unless you keep the new settings.")
+            .format(seconds=self.display_countdown))
+        self.display_countdown -= 1
+        return True
+
+    def keep_displays(self):
+        if self.display_timer is not None:
+            GLib.source_remove(self.display_timer)
+            self.display_timer = None
+        self.display_countdown = None
+        self.display_previous = None
+        self.display_keep.set_visible(False)
+        self.status["display"].set_label(tr("Saved and applied"))
+
+    def revert_displays(self):
+        previous = self.display_previous
+        self.keep_displays()
+        if previous:
+            self.display_reverting = True
+            self.send_displays(previous)
+            self.status["display"].set_label(tr("Reverted to the previous display settings"))
 
     def font(self, page):
         self.font_current = Gtk.Label(label=self.initial.get("font") or tr("System default"),
