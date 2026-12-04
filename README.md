@@ -10,7 +10,7 @@ KawaraWM は River 0.4系・0.5系で動く Rust 製のタイル型ウィンド�
 
 ## 起動
 
-ビルドには Rust と Cargo が必要です。実行には River、D-Bus のセッション用コマンド、Fontconfig とフォント、アプリ起動用の `gio` を使います。端末は `foot` など、インストール済みのものを自動で選びます。X11 アプリも使う場合は Xwayland をインストールします。
+ビルドには Rust と Cargo が必要です。実行には River、D-Bus のセッション用コマンド、Fontconfig とフォント、アプリ起動用の `gio`、ディスプレイ設定用の `wlr-randr` と `wdisplays` を使います。端末は `foot` など、インストール済みのものを自動で選びます。X11 アプリも使う場合は Xwayland をインストールします。
 
 現在の Wayland デスクトップ内で起動する場合は、プロジェクトのルートで次を実行します。初回はリリースビルドを行います。
 
@@ -43,7 +43,7 @@ River がホストにない場合は、Bazzite の Wayland セッションから
 ```sh
 distrobox create --name river-dev --image registry.fedoraproject.org/fedora:44
 distrobox enter river-dev
-sudo dnf install cargo rustfmt river foot fontconfig google-noto-sans-vf-fonts glib2 dbus-daemon dbus-tools
+sudo dnf install cargo rustfmt river foot fontconfig google-noto-sans-vf-fonts glib2 dbus-daemon dbus-tools wlr-randr wdisplays
 river -version
 ./scripts/start-desktop --nested
 ```
@@ -73,7 +73,6 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | 画面ロック | `swaylock`（`waylock`・`gtklock` も可） |
 | ファイルの管理（Super＋E） | ファイルマネージャー（Nautilus・Dolphin・Thunar・Nemo・PCManFM-Qt など）。既定のアプリ（`mimeapps.list` の `inode/directory`）を使い、未設定ならインストール済みのものを探します |
 | スクリーンショット | `grim`、範囲選択は `slurp` |
-| ディスプレイの解像度・倍率・配置 | `wlr-randr`（設定ファイルの `[[output]]`）、GUI は `wdisplays` |
 | アプリの画面共有・スクリーンショット | `xdg-desktop-portal-wlr` と `xdg-desktop-portal-gtk` |
 | 管理者パスワードの確認 | `polkit-gnome` などの polkit エージェント（自動で起動） |
 | Wi-Fi・Bluetooth・音量 | `nmcli`・`bluetoothctl`・`wpctl` |

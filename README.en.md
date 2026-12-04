@@ -10,7 +10,7 @@ Dialogs open over their parent window, on the same project and display. Apps kee
 
 ## Getting started
 
-Building needs Rust and Cargo. Running needs River, the D-Bus session tools, Fontconfig with fonts, and `gio` to launch apps. KawaraWM picks an installed terminal such as `foot`. Install Xwayland to run X11 apps too.
+Building needs Rust and Cargo. Running needs River, the D-Bus session tools, Fontconfig with fonts, `gio` to launch apps, and `wlr-randr` and `wdisplays` for display settings. KawaraWM picks an installed terminal such as `foot`. Install Xwayland to run X11 apps too.
 
 To start inside your current Wayland desktop, run this from the project root. The first run makes a release build.
 
@@ -43,7 +43,7 @@ Without River on the host, you can use Distrobox from Bazzite's Wayland session.
 ```sh
 distrobox create --name river-dev --image registry.fedoraproject.org/fedora:44
 distrobox enter river-dev
-sudo dnf install cargo rustfmt river foot fontconfig google-noto-sans-vf-fonts glib2 dbus-daemon dbus-tools
+sudo dnf install cargo rustfmt river foot fontconfig google-noto-sans-vf-fonts glib2 dbus-daemon dbus-tools wlr-randr wdisplays
 river -version
 ./scripts/start-desktop --nested
 ```
@@ -73,7 +73,6 @@ Install these only for the features you want. When one is missing, KawaraWM says
 | Screen lock | `swaylock` (`waylock` or `gtklock` also work) |
 | Managing files (Super+E) | A file manager such as Nautilus, Dolphin, Thunar, Nemo or PCManFM-Qt. KawaraWM uses your default app for folders (`inode/directory` in `mimeapps.list`) and otherwise looks for an installed one |
 | Screenshots | `grim`, plus `slurp` to select an area |
-| Display resolution, scale and arrangement | `wlr-randr` (`[[output]]` in the config file), or `wdisplays` for a GUI |
 | Screen sharing and screenshots in apps | `xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk` |
 | Administrator password prompts | a polkit agent such as `polkit-gnome` (started automatically) |
 | Wi-Fi, Bluetooth and volume | `nmcli`, `bluetoothctl` and `wpctl` |
