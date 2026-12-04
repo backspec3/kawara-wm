@@ -36,6 +36,27 @@ sudo ./scripts/install /usr/local # ログイン画面（GDM・SDDM など）に
 
 `/usr/local` にインストールする場合は、先に自分のユーザーで `cargo build --release --locked` を実行してください。インストール後は TTY から `kawarawm-session` でも起動できます。ログイン画面から起動した場合は、ログインシェルの `PATH` を読み込むため、`~/.local/bin` や Homebrew にあるアプリも起動できます。
 
+### Arch 系（Arch Linux・CachyOS・EndeavourOS など）
+
+River 0.5 系は公式リポジトリ（extra）にあります。必要なパッケージを入れ、自分のユーザーでビルドしてからインストールします。
+
+```sh
+sudo pacman -S --needed git rust river foot fontconfig noto-fonts noto-fonts-cjk \
+    glib2 dbus wlr-randr wdisplays python-gobject gtk4 xorg-xwayland
+git clone https://github.com/backspec3/kawara-wm.git
+cd kawara-wm
+cargo build --release --locked
+sudo ./scripts/install /usr/local
+```
+
+ログアウトして、ログイン画面で「KawaraWM」を選びます。画面ロック、スクリーンショット、画面共有、管理者パスワードの確認も使う場合は、次も入れます。
+
+```sh
+sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
+```
+
+更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
+
 ### Bazziteでネスト起動する場合
 
 River がホストにない場合は、Bazzite の Wayland セッションから Distrobox を使えます。次は Fedora 44 のコンテナでの例です。
@@ -56,6 +77,12 @@ Fedora コンテナで Mozc による日本語入力を使う場合は、次の�
 
 ```sh
 sudo dnf install glibc-langpack-ja google-noto-sans-jp-fonts fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt6 ptyxis
+```
+
+Arch 系では次のパッケージをインストールします。
+
+```sh
+sudo pacman -S --needed noto-fonts-cjk fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt
 ```
 
 ```sh

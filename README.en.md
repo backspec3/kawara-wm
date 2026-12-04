@@ -36,6 +36,27 @@ sudo ./scripts/install /usr/local # add "KawaraWM" to login screens such as GDM 
 
 Before installing into `/usr/local`, run `cargo build --release --locked` as your own user. Once installed, `kawarawm-session` also starts it from a TTY. Sessions started from a login screen read `PATH` from your login shell, so apps in `~/.local/bin` or Homebrew start as well.
 
+### Arch-based systems (Arch Linux, CachyOS, EndeavourOS and others)
+
+River 0.5 is in the official repositories (extra). Install the packages, build as your own user, then install:
+
+```sh
+sudo pacman -S --needed git rust river foot fontconfig noto-fonts noto-fonts-cjk \
+    glib2 dbus wlr-randr wdisplays python-gobject gtk4 xorg-xwayland
+git clone https://github.com/backspec3/kawara-wm.git
+cd kawara-wm
+cargo build --release --locked
+sudo ./scripts/install /usr/local
+```
+
+Log out and choose "KawaraWM" on the login screen. For screen locking, screenshots, screen sharing and admin password prompts, also install:
+
+```sh
+sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
+```
+
+To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
+
 ### Running nested on Bazzite
 
 Without River on the host, you can use Distrobox from Bazzite's Wayland session. This example uses a Fedora 44 container:
@@ -56,6 +77,12 @@ For Japanese input with Mozc in a Fedora container, install:
 
 ```sh
 sudo dnf install glibc-langpack-ja google-noto-sans-jp-fonts fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt6 ptyxis
+```
+
+On Arch-based systems, install:
+
+```sh
+sudo pacman -S --needed noto-fonts-cjk fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt
 ```
 
 ```sh
