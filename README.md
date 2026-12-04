@@ -57,6 +57,28 @@ sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-p
 
 更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
 
+### Ubuntu 系（Ubuntu・Linux Mint・Pop!_OS など）
+
+Ubuntu の公式リポジトリには River がありません。River 0.5 系は [River のリポジトリ](https://codeberg.org/river/river) の手順に従ってソースからビルドし、`river -version` で確認してください。Rust はリポジトリの `cargo` が古い場合があるため、[rustup](https://rustup.rs) で入れます。
+
+```sh
+sudo apt install git build-essential curl foot fontconfig fonts-noto-core fonts-noto-cjk \
+    libglib2.0-bin dbus wlr-randr wdisplays python3-gi gir1.2-gtk-4.0 xwayland
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+git clone https://github.com/backspec3/kawara-wm.git
+cd kawara-wm
+cargo build --release --locked
+sudo ./scripts/install /usr/local
+```
+
+任意のツールは次のパッケージで入れます。
+
+```sh
+sudo apt install swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
+```
+
+更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
+
 ### Bazziteでネスト起動する場合
 
 River がホストにない場合は、Bazzite の Wayland セッションから Distrobox を使えます。次は Fedora 44 のコンテナでの例です。
@@ -83,6 +105,12 @@ Arch 系では次のパッケージをインストールします。
 
 ```sh
 sudo pacman -S --needed noto-fonts-cjk fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt
+```
+
+Ubuntu 系では次のパッケージをインストールします。
+
+```sh
+sudo apt install fonts-noto-cjk fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5
 ```
 
 ```sh

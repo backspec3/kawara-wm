@@ -57,6 +57,28 @@ sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-p
 
 To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
 
+### Ubuntu-based systems (Ubuntu, Linux Mint, Pop!_OS and others)
+
+Ubuntu's official archive has no River. Build River 0.5 from source following [River's repository](https://codeberg.org/river/river), and check it with `river -version`. The archive's `cargo` can be too old, so install Rust with [rustup](https://rustup.rs).
+
+```sh
+sudo apt install git build-essential curl foot fontconfig fonts-noto-core fonts-noto-cjk \
+    libglib2.0-bin dbus wlr-randr wdisplays python3-gi gir1.2-gtk-4.0 xwayland
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+git clone https://github.com/backspec3/kawara-wm.git
+cd kawara-wm
+cargo build --release --locked
+sudo ./scripts/install /usr/local
+```
+
+Install the optional tools with:
+
+```sh
+sudo apt install swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
+```
+
+To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
+
 ### Running nested on Bazzite
 
 Without River on the host, you can use Distrobox from Bazzite's Wayland session. This example uses a Fedora 44 container:
@@ -83,6 +105,12 @@ On Arch-based systems, install:
 
 ```sh
 sudo pacman -S --needed noto-fonts-cjk fcitx5 fcitx5-mozc fcitx5-gtk fcitx5-qt
+```
+
+On Ubuntu-based systems, install:
+
+```sh
+sudo apt install fonts-noto-cjk fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5
 ```
 
 ```sh
