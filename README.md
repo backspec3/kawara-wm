@@ -71,6 +71,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | 機能 | ツール |
 | --- | --- |
 | 画面ロック | `swaylock`（`waylock`・`gtklock` も可） |
+| ファイルの管理（Super＋E） | ファイルマネージャー（Nautilus・Dolphin・Thunar・Nemo・PCManFM-Qt など）。既定のアプリ（`mimeapps.list` の `inode/directory`）を使い、未設定ならインストール済みのものを探します |
 | スクリーンショット | `grim`、範囲選択は `slurp` |
 | ディスプレイの解像度・倍率・配置 | `wlr-randr`（設定ファイルの `[[output]]`）、GUI は `wdisplays` |
 | アプリの画面共有・スクリーンショット | `xdg-desktop-portal-wlr` と `xdg-desktop-portal-gtk` |
@@ -110,6 +111,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | Super＋Shift＋左ドラッグ | 格子やメイン＋スタックでは、ポインターに近いタイル境界を動かす。浮いている窓では窓の大きさを変える |
 | タイトルバーや窓の端をドラッグ | ダイアログと浮かせた窓を動かす・大きさを変える |
 | Super＋Q、または窓の上で Super＋右クリック | アプリに通常の閉じる要求を送る |
+| Super＋E | ファイルマネージャーでホームフォルダーを開く |
 | Super＋L | 画面をロックする |
 | Ctrl＋Alt＋Delete、またはパネル右端の電源ボタン | 電源メニュー（ロック・ログアウト・サスペンド・再起動・シャットダウン） |
 | 時計、または Super＋N | 通知センター（通知の履歴、通知を表示しない、夜間モード、ディスプレイ設定、設定ファイル） |
@@ -210,7 +212,7 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 | セクション | 内容 |
 | --- | --- |
 | `autostart` | ログイン時に起動するコマンドの一覧。`~/.config/autostart` などの XDG 自動起動にも対応します |
-| `[general]` | 端末、アニメーション、既定の配置、窓の間隔、メインの幅、12 時間表示 |
+| `[general]` | 端末、ファイルマネージャー、アニメーション、既定の配置、窓の間隔、メインの幅、12 時間表示 |
 | `[appearance]` | フォント、壁紙（PNG・JPEG）と表示方法、枠の太さと色、カーソルテーマ |
 | `[keyboard]` | キー配列（`"jp,us"` のように複数可）、オプション、キーリピート、NumLock。配列を書かなければ、システムの配列（`localectl` で設定したもの）を使います |
 | `[touchpad]`・`[mouse]` | タップ、ナチュラルスクロール、入力中の無効化、加速、クリック方法、スクロール速度 |
@@ -218,11 +220,11 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 | `[night_light]` | 夜間モードの時間帯と色温度 |
 | `[game_mode]` | ゲーム用のプロジェクト、ゲームモードで閉じない窓、Steam のルール |
 | `[commands]` | ロック、polkit エージェント、ディスプレイ設定、スクリーンショットの保存先、バックライト |
-| `[bindings]` | キー割り当て。`"Super+E" = "spawn nautilus"` のように書き、`"none"` で無効にします |
+| `[bindings]` | キー割り当て。`"Super+B" = "spawn firefox"` や `"Super+D" = "files ~/Downloads"` のように書き、`"none"` で無効にします |
 | `[[rule]]` | 窓ごとのルール。`app_id`・`title`（`*` が使えます）で選び、プロジェクト、ディスプレイ、浮かせる、最大化、全画面、大きさを指定します |
 | `[[output]]` | ディスプレイのオン・オフ、解像度・倍率・位置・回転。`wlr-randr` で適用します。設定画面のディスプレイページでも編集できます |
 
-環境変数 `KAWARAWM_TERMINAL`・`KAWARAWM_FONT`・`KAWARAWM_ANIMATIONS=0` は設定ファイルより優先します。
+環境変数 `KAWARAWM_TERMINAL`・`KAWARAWM_FILE_MANAGER`・`KAWARAWM_FONT`・`KAWARAWM_ANIMATIONS=0` は設定ファイルより優先します。
 
 ## ログとクラッシュ時の復旧
 

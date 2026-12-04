@@ -401,6 +401,8 @@ enum Action {
     ProjectSession(SessionAction),
     Desktop(Control, Option<ObjectId>),
     Spawn(String),
+    /// Open a folder (the home folder when unset) in the file manager.
+    OpenFolder(Option<PathBuf>),
     FocusDir(Dir),
     SwapDir(Dir),
     Promote,
@@ -1529,6 +1531,22 @@ impl Wm {
                 } else {
                     self.launch_focus = Some((seat.clone(), Instant::now()));
                 }
+            }
+            Action::OpenFolder(folder) => {
+                let command = env::var("KAWARAWM_FILE_MANAGER")
+                    .ok()
+                    .filter(|command| !command.trim().is_empty())
+                    .or_else(|| self.config.general.file_manager.clone());
+                let folder = folder
+                    .or_else(|| env::var_os("HOME").map(PathBuf::from))
+                    .unwrap_or_else(|| PathBuf::from("/"));
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = apps::open_folder(command.as_deref(), &folder) {
+                        events.send(Event::Error(error.to_string()));
+                    }
+                });
+                self.launch_focus = Some((seat.clone(), Instant::now()));
             }
             Action::FocusDir(direction) => {
                 let target = match self.focused_root(seat) {

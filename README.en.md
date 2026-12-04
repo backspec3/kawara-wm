@@ -71,6 +71,7 @@ Install these only for the features you want. When one is missing, KawaraWM says
 | Feature | Tool |
 | --- | --- |
 | Screen lock | `swaylock` (`waylock` or `gtklock` also work) |
+| Managing files (Super+E) | A file manager such as Nautilus, Dolphin, Thunar, Nemo or PCManFM-Qt. KawaraWM uses your default app for folders (`inode/directory` in `mimeapps.list`) and otherwise looks for an installed one |
 | Screenshots | `grim`, plus `slurp` to select an area |
 | Display resolution, scale and arrangement | `wlr-randr` (`[[output]]` in the config file), or `wdisplays` for a GUI |
 | Screen sharing and screenshots in apps | `xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk` |
@@ -110,6 +111,7 @@ KawaraWM handles notifications, the tray, clipboard history, night light, lockin
 | Super+Shift+left-drag | In grid and main and stack, move the tile boundary nearest the pointer. On a floating window, resize it |
 | Drag a title bar or window edge | Move or resize dialogs and floating windows |
 | Super+Q, or Super+right-click a window | Ask the app to close the window |
+| Super+E | Open the home folder in the file manager |
 | Super+L | Lock the screen |
 | Ctrl+Alt+Delete, or the power button at the right end of the panel | Power menu (lock, log out, suspend, restart, shut down) |
 | The clock, or Super+N | Notification center (history, Do not disturb, night light, display settings, configuration file) |
@@ -210,7 +212,7 @@ Main sections:
 | Section | Contents |
 | --- | --- |
 | `autostart` | Commands to start at login. XDG autostart such as `~/.config/autostart` is supported as well |
-| `[general]` | Terminal, animations, default layout, gaps between windows, main width, 12-hour clock |
+| `[general]` | Terminal, file manager, animations, default layout, gaps between windows, main width, 12-hour clock |
 | `[appearance]` | Font, wallpaper (PNG or JPEG) and how it is shown, border width and color, cursor theme |
 | `[keyboard]` | Layouts (several, such as `"jp,us"`), options, key repeat, Num Lock. Without a layout, the system layout (set with `localectl`) is used |
 | `[touchpad]`, `[mouse]` | Tap, natural scrolling, disable while typing, acceleration, click method, scroll speed |
@@ -218,11 +220,11 @@ Main sections:
 | `[night_light]` | Night light hours and color temperature |
 | `[game_mode]` | The game project, windows game mode keeps open, Steam rules |
 | `[commands]` | Lock, polkit agent, display settings, screenshot folder, backlight |
-| `[bindings]` | Key bindings, such as `"Super+E" = "spawn nautilus"`; `"none"` disables a key |
+| `[bindings]` | Key bindings, such as `"Super+B" = "spawn firefox"` or `"Super+D" = "files ~/Downloads"`; `"none"` disables a key |
 | `[[rule]]` | Per-window rules. Match by `app_id` and `title` (`*` works as a wildcard) and set the project, display, floating, maximized, full screen or size |
 | `[[output]]` | Whether a display is on, its resolution, scale, position and rotation, applied with `wlr-randr`. The Display settings page edits these too |
 
-The environment variables `KAWARAWM_TERMINAL`, `KAWARAWM_FONT` and `KAWARAWM_ANIMATIONS=0` take precedence over the configuration file.
+The environment variables `KAWARAWM_TERMINAL`, `KAWARAWM_FILE_MANAGER`, `KAWARAWM_FONT` and `KAWARAWM_ANIMATIONS=0` take precedence over the configuration file.
 
 ## Logs and crash recovery
 

@@ -7,6 +7,7 @@
 
 [general]
 # terminal = "foot"
+# file_manager = "thunar"  # unset: your default app for folders (mimeapps.list)
 # animations = true
 # layout = "grid"          # grid / master / monocle
 # gap = 8
@@ -73,7 +74,8 @@
 # Key bindings. These override the defaults; "none" disables a key.
 [bindings]
 # "Super+Return" = "spawn foot"
-# "Super+E" = "spawn nautilus"
+# "Super+B" = "spawn firefox"
+# "Super+D" = "files ~/Downloads"
 # "Super+Q" = "none"
 
 # Per-window rules. app_id and title accept * as a wildcard.

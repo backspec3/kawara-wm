@@ -16,6 +16,8 @@ pub struct App {
     pub icon: Option<String>,
     window_class: Option<String>,
     launcher_visible: bool,
+    /// A FileManager app that opens folders (inode/directory).
+    file_manager: bool,
     name_key: String,
     search: String,
     desktop_file: Option<PathBuf>,
@@ -88,6 +90,12 @@ pub fn catalog() -> Vec<App> {
             let default_generic = entry.desktop_entry("GenericName").unwrap_or_default();
             let keywords = format!("{generic} {default_name} {default_generic} {}", entry.appid);
             let window_class = entry.startup_wm_class().map(str::to_owned);
+            let file_manager = entry
+                .categories()
+                .is_some_and(|categories| categories.contains(&"FileManager"))
+                && entry
+                    .mime_type()
+                    .is_some_and(|types| types.contains(&FOLDER_TYPE));
             let icon = entry
                 .icon()
                 .map(str::to_owned)
@@ -105,6 +113,7 @@ pub fn catalog() -> Vec<App> {
             app.icon = icon;
             app.window_class = window_class;
             app.launcher_visible = launcher_visible;
+            app.file_manager = file_manager;
             Some(app)
         })
         .collect();
@@ -357,6 +366,123 @@ pub fn terminal() -> io::Result<()> {
     Ok(())
 }
 
+const FOLDER_TYPE: &str = "inode/directory";
+
+/// The `mimeapps.list` files in the order the XDG MIME Applications spec reads them.
+fn mimeapps_lists() -> Vec<PathBuf> {
+    let desktops: Vec<String> = env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|name| !name.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let config_home = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let config_dirs = env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|dirs| !dirs.is_empty())
+        .unwrap_or_else(|| "/etc/xdg".into());
+    let mut dirs: Vec<PathBuf> = config_home.into_iter().collect();
+    dirs.extend(
+        config_dirs
+            .split(':')
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute()),
+    );
+    dirs.extend(
+        crate::icons::data_dirs()
+            .into_iter()
+            .map(|dir| dir.join("applications")),
+    );
+    dirs.iter()
+        .flat_map(|dir| {
+            desktops
+                .iter()
+                .map(|desktop| dir.join(format!("{desktop}-mimeapps.list")))
+                .chain(std::iter::once(dir.join("mimeapps.list")))
+        })
+        .collect()
+}
+
+/// The desktop IDs a `mimeapps.list` names as defaults for `mime_type`, in order.
+fn default_apps(text: &str, mime_type: &str) -> Vec<String> {
+    let mut in_defaults = false;
+    let mut ids = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_defaults = line == "[Default Applications]";
+        } else if let Some((key, value)) = line.split_once('=').filter(|_| in_defaults) {
+            if key.trim() == mime_type {
+                ids.extend(
+                    value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+        }
+    }
+    ids
+}
+
+/// The app to open folders with: the first installed default from `mimeapps.list`, so the
+/// user's and the distribution's choice wins; otherwise any installed file manager. Apps
+/// that merely accept folders, such as editors, are only used when named as the default.
+fn folder_app<'a>(apps: &'a [App], defaults: &[String]) -> Option<&'a App> {
+    defaults
+        .iter()
+        .find_map(|id| desktop_app(apps, id))
+        .or_else(|| {
+            let mut managers = apps.iter().filter(|app| app.file_manager);
+            managers
+                .clone()
+                .find(|app| app.launcher_visible)
+                .or_else(|| managers.next())
+        })
+}
+
+/// Opens `directory` in a file manager: `command` when one is configured, otherwise the
+/// desktop's default app for folders. Reads desktop files, so call it off the main thread.
+pub fn open_folder(command: Option<&str>, directory: &Path) -> io::Result<()> {
+    if let Some(command) = command.map(str::trim).filter(|command| !command.is_empty()) {
+        let script = format!("{command} \"$1\"");
+        reap(
+            Command::new("sh")
+                .arg("-c")
+                .arg(script)
+                .arg("sh")
+                .arg(directory)
+                .spawn()?,
+        );
+        return Ok(());
+    }
+    let apps = catalog();
+    let defaults: Vec<String> = mimeapps_lists()
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .flat_map(|text| default_apps(&text, FOLDER_TYPE))
+        .collect();
+    let Some(path) = folder_app(&apps, &defaults).and_then(|app| app.desktop_file.as_ref()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            crate::locale::tr(
+                "No file manager was found; install one or set file_manager in [general]",
+            ),
+        ));
+    };
+    reap(
+        Command::new("gio")
+            .arg("launch")
+            .arg(path)
+            .arg(directory)
+            .spawn()?,
+    );
+    Ok(())
+}
+
 /// The launch history key of the built-in Terminal entry.
 pub fn terminal_key() -> String {
     format!("kawarawm:{}", crate::locale::tr("Terminal").to_lowercase())
@@ -386,6 +512,7 @@ impl App {
             icon: None,
             window_class: None,
             launcher_visible: true,
+            file_manager: false,
             name_key,
             search,
             desktop_file,
@@ -408,6 +535,47 @@ mod tests {
     use crate::{launches::History, session::Placement};
 
     const TEST_WEB_APP: &str = "abcdefghijklmnopabcdefghijklmnop";
+
+    fn desktop(id: &str, file_manager: bool) -> App {
+        let mut app = App::new(
+            id.into(),
+            "",
+            Some(PathBuf::from(format!("/apps/{id}.desktop"))),
+        );
+        app.id = Some(id.into());
+        app.file_manager = file_manager;
+        app
+    }
+
+    #[test]
+    fn mimeapps_defaults_are_read_from_their_section() {
+        let text = "[Added Associations]\ninode/directory=code.desktop;\n\n[Default Applications]\ntext/plain=org.gnome.TextEditor.desktop\ninode/directory = thunar.desktop;org.gnome.Nautilus.desktop;\n";
+        assert_eq!(
+            default_apps(text, FOLDER_TYPE),
+            ["thunar.desktop", "org.gnome.Nautilus.desktop"]
+        );
+    }
+
+    #[test]
+    fn folders_open_in_the_default_or_a_file_manager() {
+        let apps = [desktop("code", false), desktop("org.kde.dolphin", true)];
+        let id = |app: Option<&App>| app.and_then(|app| app.id.clone());
+        // An editor that accepts folders is used only when it is the chosen default.
+        assert_eq!(
+            id(folder_app(&apps, &[])).as_deref(),
+            Some("org.kde.dolphin")
+        );
+        assert_eq!(
+            id(folder_app(&apps, &["code.desktop".into()])).as_deref(),
+            Some("code")
+        );
+        // A default that is not installed falls through to the next choice.
+        assert_eq!(
+            id(folder_app(&apps, &["thunar.desktop".into()])).as_deref(),
+            Some("org.kde.dolphin")
+        );
+        assert!(folder_app(&apps[..1], &[]).is_none());
+    }
 
     fn test_web_app(prefix: &str, profile: &str) -> App {
         let mut app = App::new("Test web app".into(), "", None);

@@ -37,6 +37,9 @@ pub struct Config {
 #[serde(default, deny_unknown_fields)]
 pub struct General {
     pub terminal: Option<String>,
+    /// A command that opens a folder given as its last argument. Unset: the desktop's
+    /// default app for folders.
+    pub file_manager: Option<String>,
     pub animations: bool,
     pub layout: LayoutKind,
     pub gap: i32,
@@ -50,6 +53,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             terminal: None,
+            file_manager: None,
             animations: true,
             layout: LayoutKind::Grid,
             gap: 8,
@@ -693,6 +697,11 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
         ("none", "") => return Ok(None),
         ("spawn", command) if !command.is_empty() => Action::Spawn(command.into()),
         ("terminal", "") => Action::Desktop(Control::Terminal, None),
+        ("files", folder) => Action::OpenFolder(
+            Some(folder)
+                .filter(|folder| !folder.is_empty())
+                .map(|folder| expand_home(Path::new(folder))),
+        ),
         ("launcher", "") => Action::Desktop(Control::Apps, None),
         ("settings", "") => Action::Desktop(Control::Settings(settings::Page::Current), None),
         ("shortcuts", "") => Action::Desktop(Control::Settings(settings::Page::Shortcuts), None),
@@ -754,6 +763,7 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
 /// The built-in bindings, written in the same syntax as the configuration file.
 pub const DEFAULT_BINDINGS: &[(&str, &str)] = &[
     ("Super+Return", "terminal"),
+    ("Super+E", "files"),
     ("Super+Space", "launcher"),
     ("Super+comma", "settings"),
     ("Super+F1", "shortcuts"),
