@@ -2,6 +2,8 @@
 
 English | [日本語](README.md)
 
+> **KawaraWM is in early development (alpha).** Settings and behavior may change without notice. It is developed on Bazzite (Fedora-based), and the steps for Arch-based and Ubuntu-based systems have not been tried on real machines yet. Please report bugs and mistakes in the steps as [issues](https://github.com/backspec3/kawara-wm/issues). This is a personal project, so replies may take a while.
+
 KawaraWM is a tiling window manager for River 0.4 and 0.5, written in Rust. It draws a wallpaper and a panel on every display. The panel holds the app launcher, a terminal button, project numbers, the windows that are open, a tray, quick settings, battery, a clock and a power button.
 
 Every display shows the same project, starting with project 1. Ordinary windows are tiled per project and display in the order they open, as a grid, as a main window with a stack, or one at a time. Opening and closing windows, or sending them to another project or display, tiles them again.
