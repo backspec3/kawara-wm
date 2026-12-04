@@ -52,14 +52,63 @@ DISPLAY_FIELDS = ("enabled", "mode", "scale", "x", "y", "transform")
 KEEP_SECONDS = 15
 
 
+def parse_wlr_randr(text):
+    """Reads wlr-randr's plain output into the shape of its --json output."""
+    heads, in_modes = [], False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            match = re.match(r'(\S+)(?: "(.*)")?\s*$', line)
+            heads.append({"name": match[1], "description": match[2] or "",
+                          "modes": [], "enabled": True})
+            in_modes = False
+            continue
+        if not heads:
+            continue
+        head, text = heads[-1], line.strip()
+        mode = re.match(r"(\d+)x(\d+) px, ([\d.]+) Hz(?: \((.*)\))?$", text)
+        if in_modes and mode:
+            flags = (mode[4] or "").split(", ")
+            head["modes"].append({"width": int(mode[1]), "height": int(mode[2]),
+                                  "refresh": float(mode[3]), "preferred": "preferred" in flags,
+                                  "current": "current" in flags})
+            continue
+        in_modes = False
+        key, _, value = text.partition(":")
+        value = value.strip()
+        if key == "Modes":
+            in_modes = True
+        elif key == "Enabled":
+            head["enabled"] = value == "yes"
+        elif key == "Position" and "," in value:
+            x, y = value.split(",", 1)
+            head["position"] = {"x": int(x), "y": int(y)}
+        elif key == "Transform":
+            head["transform"] = value
+        elif key == "Scale":
+            head["scale"] = float(value)
+    return heads
+
+
+def wlr_randr_heads():
+    """wlr-randr's view of the displays. Versions without --json print plain text."""
+    def run(*args):
+        return subprocess.run(["wlr-randr", *args], capture_output=True, text=True,
+                              timeout=5, check=False)
+    result = run("--json")
+    if not result.returncode:
+        return json.loads(result.stdout)
+    plain = run()
+    if plain.returncode:
+        raise RuntimeError(plain.stderr.strip() or result.stderr.strip() or "wlr-randr failed")
+    return parse_wlr_randr(plain.stdout)
+
+
 def read_displays():
     """Connected displays as wlr-randr reports them, with the mode in config syntax."""
-    result = subprocess.run(["wlr-randr", "--json"], capture_output=True, text=True,
-                            timeout=5, check=False)
-    if result.returncode:
-        raise RuntimeError(result.stderr.strip() or "wlr-randr failed")
     displays = []
-    for head in json.loads(result.stdout):
+    for head in wlr_randr_heads():
         modes, current = {}, None
         for mode in head.get("modes", []):
             key = f"{mode['width']}x{mode['height']}@{mode['refresh']:.3f}"
