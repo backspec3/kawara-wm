@@ -77,6 +77,9 @@ const BTN_RIGHT: u32 = 0x111;
 const PROJECT_COUNT: usize = 9;
 const VISIBLE_MARGIN: i32 = 32;
 const OSD_BASE_ID: u32 = 0x7fff_fff0;
+/// How long after a window first appears its own maximize requests are treated as restoring
+/// a remembered state rather than as the user's choice.
+const RESTORE_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dir {
@@ -134,6 +137,10 @@ struct Window {
     floating: bool,
     /// Whether the window has been shown at a real size yet.
     mapped: bool,
+    /// When the window was first shown at a real size.
+    mapped_at: Option<Instant>,
+    /// Whether the user has clicked or touched the window since it appeared.
+    interacted: bool,
     arrangement: Arrangement,
     rendered_clip: Clip,
     focused_border: bool,
@@ -3419,6 +3426,8 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         maximized: false,
                         floating: false,
                         mapped: false,
+                        mapped_at: None,
+                        interacted: false,
                         arrangement: Arrangement::Floating,
                         rendered_clip: (0, 0, 0, 0),
                         focused_border: false,
@@ -3557,6 +3566,9 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                 if let Some(state) = wm.windows.get_mut(&window.id()) {
                     state.dimensions = (width, height);
                     state.mapped |= width > 0 && height > 0;
+                    if state.mapped && state.mapped_at.is_none() {
+                        state.mapped_at = Some(Instant::now());
+                    }
                     if state.arrangement == Arrangement::Floating {
                         state.floating_dimensions = state.dimensions;
                     }
@@ -3611,18 +3623,21 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
                 }
             }
             river_window_v1::Event::MaximizeRequested => {
-                // Apps that remember being maximized ask for it before their first frame.
-                // Honouring that would cover the other tiles, so a window joins the tiling
-                // first; later requests, such as a title bar double click, still maximize.
-                let mapped = wm
-                    .windows
-                    .get(&window.id())
-                    .is_some_and(|state| state.mapped);
-                if mapped {
+                // Apps that remember being maximized ask for it before their first frame, or
+                // just after it: Firefox-based browsers restore the size mode once the window
+                // is open. Honouring that would cover the other tiles, so a new window joins
+                // the tiling first. A request the user caused, such as a title bar double
+                // click, still maximizes, as does any request once the window has settled.
+                let honoured = wm.windows.get(&window.id()).is_some_and(|state| {
+                    state
+                        .mapped_at
+                        .is_some_and(|at| state.interacted || at.elapsed() >= RESTORE_GRACE)
+                });
+                if honoured {
                     wm.window_requests
                         .push((window.id(), WindowRequest::Maximize(true)));
                 } else if debug_enabled() {
-                    log!("ignored a maximize request before the window was shown");
+                    log!("ignored a maximize request from a window that just appeared");
                 }
             }
             river_window_v1::Event::UnmaximizeRequested => wm
@@ -3675,6 +3690,9 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
                 wm.idle.reset();
             }
             Event::WindowInteraction { window } => {
+                if let Some(state) = wm.windows.get_mut(&window.id()) {
+                    state.interacted |= state.mapped;
+                }
                 wm.pending_actions
                     .push((seat.id(), Action::Focus(window.id())));
             }
