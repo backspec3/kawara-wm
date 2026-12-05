@@ -261,7 +261,7 @@ The gear on the panel or **Super+,** opens **KawaraWM Settings**. Right-clicking
 - **Keyboard**: edit layouts, Num Lock and key repeat. Input device settings need a River 0.5 release that supports them.
 - **Shortcuts**: Super+F1 opens this page directly. Browse and search the active keys and actions, edit keys, and press **Apply** to save them to the configuration. Works with River 0.4 too.
 
-The configuration file is `$XDG_CONFIG_HOME/kawarawm/config.toml` (usually `~/.config/kawarawm/config.toml`). **Edit configuration…** in the notification center creates a commented example and opens it. The example is also in [data/config.toml](data/config.toml). After saving, reload with Super+Alt+R. If the file has a mistake, KawaraWM keeps running with defaults and tells you in a notification.
+The configuration file is `$XDG_CONFIG_HOME/kawarawm/config.toml` (usually `~/.config/kawarawm/config.toml`). **Edit configuration…** in the notification center creates a commented example and opens it. The example is also in [data/config.toml](data/config.toml). Changes apply when you save the file; Super+Alt+R also reloads it. If the file has a mistake, a notification tells you. When it is read on save, the settings in use stay until you fix it; when it is read with Super+Alt+R or at login, KawaraWM runs with defaults.
 
 Main sections:
 

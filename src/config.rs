@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Deserialize, Default, Clone, Debug)]
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub general: General,
@@ -33,7 +33,7 @@ pub struct Config {
     pub outputs: Vec<OutputConfig>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct General {
     pub terminal: Option<String>,
@@ -65,7 +65,7 @@ impl Default for General {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
     pub font: Option<PathBuf>,
@@ -308,7 +308,7 @@ impl Default for NightLight {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Commands {
     pub lock: Option<String>,

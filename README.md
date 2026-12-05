@@ -261,7 +261,7 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 - **キーボード**：配列、Num Lock、リピートを編集できます。入力デバイス設定には対応する River 0.5 系が必要です。
 - **ショートカット**：Super＋F1 で直接開けます。有効なキーと動作を一覧で確認・検索できます。キーを編集して **適用** を押すと設定に保存されます。River 0.4 系でも使えます。
 
-設定ファイルは `$XDG_CONFIG_HOME/kawarawm/config.toml`（通常は `~/.config/kawarawm/config.toml`）です。通知センターの **設定ファイルを編集…** を選ぶと、説明付きの見本を作って開きます。見本は [data/config.toml](data/config.toml) にもあります。保存したら Super＋Alt＋R で再読み込みします。書き方に誤りがあると、既定値で動きながら通知で知らせます。
+設定ファイルは `$XDG_CONFIG_HOME/kawarawm/config.toml`（通常は `~/.config/kawarawm/config.toml`）です。通知センターの **設定ファイルを編集…** を選ぶと、説明付きの見本を作って開きます。見本は [data/config.toml](data/config.toml) にもあります。保存すると自動で読み込み直します。Super＋Alt＋R でも再読み込みできます。書き方に誤りがあると通知で知らせます。保存時の自動の読み込みでは、直すまで今の設定のまま動きます。Super＋Alt＋R やログイン時に誤りがあると、既定値で動きます。
 
 主な項目:
 

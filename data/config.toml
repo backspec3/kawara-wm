@@ -1,5 +1,5 @@
 # KawaraWM configuration
-# Reload with Super+Alt+R after saving.
+# Changes apply when you save. Super+Alt+R reloads by hand.
 # Remove the leading # to enable a line. The values shown are the defaults.
 
 # Commands to start at login

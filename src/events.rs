@@ -38,6 +38,8 @@ pub enum Event {
     },
     Error(String),
     Settings(crate::settings::Message),
+    /// The configuration file was saved.
+    ConfigChanged,
 }
 
 #[derive(Clone)]

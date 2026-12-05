@@ -27,6 +27,7 @@ mod state;
 mod tiling;
 mod transition;
 mod tray;
+mod watch;
 
 use config::{Chord, Config};
 use desktop::{Control, Desktop, PanelState, Task, Wallpaper, PANEL_HEIGHT};
@@ -2197,6 +2198,10 @@ impl Wm {
         let (config, error) = config::load();
         let ok = error.is_none();
         self.apply_config(config, error);
+        self.config_reloaded(ok);
+    }
+
+    fn config_reloaded(&mut self, ok: bool) {
         if let Some(sender) = &self.settings_window {
             let _ =
                 sender.send(serde_json::json!({"bindings": settings::binding_list(&self.config)}));
@@ -2204,6 +2209,37 @@ impl Wm {
         if ok {
             self.desktop
                 .notice(locale::tr("Configuration reloaded").into());
+        }
+    }
+
+    /// Applies a saved configuration file. Unlike Super+Alt+R, a file with a mistake
+    /// keeps the settings in use, since it may be a save in the middle of editing.
+    fn config_file_changed(&mut self) {
+        let Some(path) = config::path() else {
+            return;
+        };
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            // Removed or being replaced: keep the settings in use.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => {
+                self.desktop
+                    .error(io::Error::other(format!("{}: {error}", path.display())));
+                return;
+            }
+        };
+        match config::parse(&text) {
+            // Already in use, such as a change saved by the settings window.
+            Ok(config) if config == self.config => {}
+            Ok(config) => {
+                self.apply_config(config, None);
+                self.config_reloaded(true);
+            }
+            Err(error) => self.desktop.error(io::Error::other(format!(
+                "{}: {error}\n{}",
+                path.display(),
+                locale::tr("The current settings stay in use until the file is fixed.")
+            ))),
         }
     }
 
@@ -3123,6 +3159,7 @@ impl Wm {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Settings(message) => self.settings_requests.push(message),
+            Event::ConfigChanged => self.config_file_changed(),
             Event::Notify(notification) => {
                 self.mark_urgent(&notification);
                 self.desktop.notifications.add(notification, Instant::now());
@@ -4096,6 +4133,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     wm.game_mode = wm.saved_state.as_ref().is_some_and(|state| state.game_mode);
     wm.desktop.game_mode = wm.game_mode;
     wm.apply_config(config, config_error);
+    if let Some(path) = config::path() {
+        let events = wm.events.clone();
+        watch::start(path, move || events.send(Event::ConfigChanged));
+    }
     if wm.config.idle.lock_before_sleep {
         if let Some(system) = &wm.system_bus {
             system.send(bus::SystemCommand::TakeSleepLock);

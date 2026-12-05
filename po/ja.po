@@ -504,6 +504,10 @@ msgid "Configuration reloaded"
 msgstr "設定を再読み込みしました"
 
 #: src/main.rs
+msgid "The current settings stay in use until the file is fixed."
+msgstr "直すまで今の設定のまま動きます。"
+
+#: src/main.rs
 msgid "Screenshot saved"
 msgstr "スクリーンショットを保存しました"
 
