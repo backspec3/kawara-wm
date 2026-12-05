@@ -13,6 +13,7 @@ mod image;
 mod input;
 mod launches;
 mod locale;
+mod lockscreen;
 mod log;
 mod media;
 mod notify;
@@ -2001,7 +2002,10 @@ impl Wm {
             return;
         }
         self.desktop.close_menu();
-        match power::lock_command(self.config.commands.lock.as_deref()) {
+        let desktop = &mut self.desktop;
+        match power::lock_command(self.config.commands.lock.as_deref(), || {
+            desktop.lock_background()
+        }) {
             Some(command) => {
                 log!("locking the screen with {command}");
                 self.lock_started = Some(Instant::now());

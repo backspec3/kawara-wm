@@ -1016,6 +1016,8 @@ pub struct Desktop {
     wallpaper_image: Option<Rgba>,
     wallpaper_mode: WallpaperMode,
     wallpaper_revision: u64,
+    /// The locker background and the wallpaper revision it was rendered from.
+    lock_background: Option<(u64, std::path::PathBuf)>,
     apps: Vec<apps::App>,
     app_locations: HashMap<String, AppLocations>,
     history: crate::launches::History,
@@ -1064,6 +1066,7 @@ impl Desktop {
             wallpaper_image: None,
             wallpaper_mode: WallpaperMode::Fill,
             wallpaper_revision: 0,
+            lock_background: None,
             apps: Vec::new(),
             app_locations: HashMap::new(),
             history: crate::launches::History::load(),
@@ -1097,6 +1100,27 @@ impl Desktop {
         self.wallpaper_revision += 1;
         self.wallpaper_image = image;
         Ok(())
+    }
+
+    /// The blurred wallpaper for the locker, rendered again only after the wallpaper changes.
+    pub fn lock_background(&mut self) -> Option<std::path::PathBuf> {
+        if let Some((revision, path)) = &self.lock_background {
+            if *revision == self.wallpaper_revision && path.is_file() {
+                return Some(path.clone());
+            }
+        }
+        let path = crate::lockscreen::path()?;
+        let image = crate::lockscreen::render(self.wallpaper_image.as_ref());
+        match crate::lockscreen::save(&image, &path) {
+            Ok(()) => {
+                self.lock_background = Some((self.wallpaper_revision, path.clone()));
+                Some(path)
+            }
+            Err(error) => {
+                crate::log!("lock screen background {}: {error}", path.display());
+                None
+            }
+        }
     }
 
     pub fn set_font(&mut self, face: Option<(&std::path::Path, u32)>) -> Result<(), String> {

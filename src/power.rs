@@ -121,19 +121,39 @@ pub fn backlight(preferred: Option<&str>) -> Option<Backlight> {
     found.into_iter().next().map(|(_, backlight)| backlight)
 }
 
-/// The command used to lock the screen.
-pub fn lock_command(configured: Option<&str>) -> Option<String> {
+/// The command used to lock the screen. `background` is asked for a picture only
+/// when the built-in swaylock command is used.
+pub fn lock_command(
+    configured: Option<&str>,
+    background: impl FnOnce() -> Option<PathBuf>,
+) -> Option<String> {
     if let Some(command) = configured.filter(|command| !command.trim().is_empty()) {
         return Some(command.to_owned());
     }
-    [
-        ("swaylock", "swaylock -c 101927"),
-        ("waylock", "waylock -init-color 0x101927"),
-        ("gtklock", "gtklock"),
-    ]
-    .into_iter()
-    .find(|(program, _)| crate::apps::executable((*program).as_ref()))
-    .map(|(_, command)| command.to_owned())
+    let program = ["swaylock", "waylock", "gtklock"]
+        .into_iter()
+        .find(|program| crate::apps::executable(program.as_ref()))?;
+    Some(match program {
+        "swaylock" => swaylock_command(background().as_deref()),
+        "waylock" => "waylock -init-color 0x101927".into(),
+        _ => "gtklock".into(),
+    })
+}
+
+/// Keeps the ring visible while idle so the locked screen is recognisable, and shows
+/// failed attempts, the keyboard layout and Caps Lock to help with typing the password.
+fn swaylock_command(background: Option<&Path>) -> String {
+    let mut command = String::from("swaylock -c 101927");
+    if let Some(path) = background {
+        command.push_str(" -s fill -i ");
+        command.push_str(&shell_quote(&path.to_string_lossy()));
+    }
+    command.push_str(" --indicator-idle-visible -F -k -l -e");
+    command
+}
+
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Known polkit authentication agents, in order of preference.
@@ -208,6 +228,23 @@ mod tests {
             })
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn swaylock_shows_the_background_and_indicator() {
+        assert_eq!(
+            swaylock_command(Some(Path::new("/home/a b/it's/lock.png"))),
+            "swaylock -c 101927 -s fill -i '/home/a b/it'\\''s/lock.png' \
+             --indicator-idle-visible -F -k -l -e"
+        );
+        assert_eq!(
+            swaylock_command(None),
+            "swaylock -c 101927 --indicator-idle-visible -F -k -l -e"
+        );
+        assert_eq!(
+            lock_command(Some("gtklock -d"), || panic!("not needed")).as_deref(),
+            Some("gtklock -d")
+        );
     }
 
     #[test]
