@@ -184,6 +184,8 @@ KawaraWM handles notifications, the tray, clipboard history, night light, lockin
 
 `Super` is the Windows logo key. Key bindings can be changed in the configuration file. When an output is disconnected, its windows move to the remaining outputs.
 
+Apps that run through XWayland (X11), such as Electron apps inside distrobox, do not move when you drag their title bar or edges, because River does not accept move and resize requests from them. Move them with Super+left-drag and resize them with Super+Shift+left-drag.
+
 Switching projects slides the windows briefly as the two projects trade places. Picking a number directly moves the shorter way around the ring of 1–9. Switching to or from a project with a full-screen window is instant.
 
 ## Panel
