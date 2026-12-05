@@ -2,7 +2,7 @@
 
 English | [日本語](README.md)
 
-> **KawaraWM is in early development (alpha).** Settings and behavior may change without notice. It is developed on Bazzite (Fedora-based), and the steps for Arch-based and Ubuntu-based systems have not been tried on real machines yet. Please report bugs and mistakes in the steps as [issues](https://github.com/backspec3/kawara-wm/issues). This is a personal project, so replies may take a while.
+> **KawaraWM is in early development (alpha).** Settings and behavior may change without notice. It is developed on Bazzite (Fedora-based), and the steps for Arch-based and Ubuntu-based systems have not been tried on real machines yet. Please report bugs and mistakes in the steps as [issues](https://github.com/backspec3/kawara-wm/issues). Support and compatibility between versions are not guaranteed. I work a full-time job and develop KawaraWM in my spare time, so replies to issues and fixes may take a while.
 
 KawaraWM is a tiling window manager for River 0.4 and 0.5, written in Rust. It draws a wallpaper and a panel on every display. The panel holds the app launcher, a terminal button, project numbers, the windows that are open, a tray, quick settings, battery, a clock and a power button.
 
