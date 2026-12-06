@@ -198,7 +198,7 @@ Switching projects slides the windows briefly as the two projects trade places. 
 
 ## Game mode
 
-Start it from the gamepad icon on the panel, Super+Alt+G, or **Game mode** in the notification center. After you confirm, every project with windows other than Steam, games and game launchers (Heroic, Lutris) is saved and its apps are asked to quit. Each app handles unsaved documents itself. Then the game project (9 by default) is shown.
+Start it from the gamepad icon on the panel, Super+Alt+G, or **Game mode** in the notification center. After you confirm, every project with windows other than Steam, games and game launchers (Heroic, Lutris) is saved and its apps are asked to quit. Each app handles unsaved documents itself. Then the game project (9 by default) is shown. While game mode is on, new windows are not tiled: they open floating at the size the app chooses, because some games fail to start at a tile's size.
 
 Ending game mode leaves the closed projects closed. Reopen one when you need it by right-clicking its number and choosing **Restore saved project**.
 

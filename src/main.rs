@@ -602,7 +602,9 @@ impl Wm {
                         let window = &self.windows[&id];
                         (window.app_id.clone(), window.title.clone())
                     };
-                    if app_id.as_deref() == Some(settings::APP_ID) {
+                    // Many games fail to start when told to take a tile's size, so in game
+                    // mode new windows float at the size they choose. A rule may still tile.
+                    if app_id.as_deref() == Some(settings::APP_ID) || self.game_mode {
                         self.windows.get_mut(&id).unwrap().floating = true;
                     }
                     if self.config.game_mode.steam_rules {
