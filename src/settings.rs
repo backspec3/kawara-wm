@@ -152,6 +152,7 @@ pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value 
         "numlock": config.keyboard.numlock, "repeat_rate": config.keyboard.repeat_rate,
         "repeat_delay": config.keyboard.repeat_delay, "bindings": binding_list(config),
         "display_settings": config.commands.display_settings,
+        "restore_on_login": config.session.restore_on_login,
     })
 }
 
@@ -295,6 +296,10 @@ pub fn edit(
                     table.insert(&key, value(v.as_bool().ok_or("Expected a boolean")?));
                 }
             }
+            ("session", "restore_on_login") => {
+                let restore = v.as_bool().ok_or("Expected a boolean")?;
+                update_table(&mut document, "session")?.insert(&key, value(restore));
+            }
             ("display", "outputs") => set_outputs(
                 &mut document,
                 serde_json::from_value(v).map_err(|e| e.to_string())?,
@@ -372,6 +377,25 @@ pub fn write(path: &std::path::Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_edit_saves_restore_on_login() {
+        let changes = BTreeMap::from([("restore_on_login".into(), json!(true))]);
+        let (_, config) = edit(crate::DEFAULT_CONFIG, "session", changes, false).unwrap();
+        assert!(config.session.restore_on_login);
+        let changes = BTreeMap::from([("restore_on_login".into(), json!("yes"))]);
+        assert!(edit("", "session", changes, false).is_err());
+    }
+
+    #[test]
+    fn theme_edit_saves_the_choice() {
+        let changes = BTreeMap::from([("theme".into(), json!("light"))]);
+        let (updated, config) = edit(crate::DEFAULT_CONFIG, "wallpaper", changes, false).unwrap();
+        assert!(updated.contains("theme = \"light\""));
+        assert_eq!(config.appearance.theme, Theme::Light);
+        let changes = BTreeMap::from([("theme".into(), json!("purple"))]);
+        assert!(edit("", "wallpaper", changes, false).is_err());
+    }
 
     #[test]
     fn shortcut_edit_preserves_unrelated_configuration() {

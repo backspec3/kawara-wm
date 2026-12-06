@@ -65,6 +65,11 @@
 #                          # windows game mode leaves open (app_id; * is a wildcard)
 # steam_rules = true       # Steam games go to the game project; small Steam windows float
 
+[session]
+# Window placement is saved automatically 30 seconds after windows change, and when you
+# log out or shut down.
+# restore_on_login = false # open the previous session's windows again at login
+
 [commands]
 # lock = "swaylock -c 101927"
 # polkit_agent = "auto"    # auto / none / a command

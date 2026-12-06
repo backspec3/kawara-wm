@@ -652,6 +652,10 @@ msgid "Keyboard"
 msgstr ""
 
 #: data/settings.py
+msgid "Session"
+msgstr ""
+
+#: data/settings.py
 msgid "Shortcuts"
 msgstr ""
 
@@ -813,6 +817,14 @@ msgstr ""
 
 #: data/settings.py
 msgid "KAWARAWM_FONT is set"
+msgstr ""
+
+#: data/settings.py
+msgid "Open the previous windows at login"
+msgstr ""
+
+#: data/settings.py
+msgid "Window placement is saved automatically 30 seconds after windows change, and when you log out, restart or shut down from the power menu."
 msgstr ""
 
 #: data/settings.py

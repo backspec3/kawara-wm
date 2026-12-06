@@ -191,6 +191,7 @@ class Settings:
             ("font", tr("Font"), self.font),
             ("sound", tr("Sound"), self.sound),
             ("keyboard", tr("Keyboard"), self.keyboard),
+            ("session", tr("Session"), self.session),
             ("shortcuts", tr("Shortcuts"), self.build_shortcuts),
         ]:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -265,7 +266,8 @@ class Settings:
         if not changes:
             self.status[page].set_label(tr("No changes"))
             return
-        self.apply_buttons[page].set_sensitive(False)
+        if page in self.apply_buttons:
+            self.apply_buttons[page].set_sensitive(False)
         send("apply", page=page, changes=changes)
 
     def response(self, response):
@@ -277,12 +279,14 @@ class Settings:
         if "page" not in response:
             return False
         page = response["page"]
-        if response.get("saved") or response.get("apply"):
+        if (response.get("saved") or response.get("apply")) and page in self.apply_buttons:
             self.apply_buttons[page].set_sensitive(True)
             if page == "shortcuts":
                 self.shortcuts.set_sensitive(True)
         if response.get("error"):
             self.status[page].set_label(response["error"])
+            if page == "session":
+                self.restore_on_login.set_active(self.initial["restore_on_login"])
         elif response.get("saved"):
             if page == "shortcuts":
                 self.binding_edits.clear()
@@ -701,6 +705,18 @@ class Settings:
             for widget in (chooser, default, self.apply_buttons["font"]):
                 widget.set_sensitive(False)
             self.status["font"].set_label(tr("KAWARAWM_FONT is set"))
+
+    def session(self, page):
+        # Saved as soon as it is switched, like the colors on the wallpaper page.
+        self.restore_on_login = Gtk.Switch(valign=Gtk.Align.CENTER,
+                                           active=self.initial["restore_on_login"])
+        self.restore_on_login.connect(
+            "notify::active", lambda switch, _param: switch.get_active() != self.initial["restore_on_login"]
+            and self.apply("session", {"restore_on_login": switch.get_active()}))
+        self.labeled(page, tr("Open the previous windows at login"), self.restore_on_login)
+        note = tr("Window placement is saved automatically 30 seconds after windows change, and when you log out, restart or shut down from the power menu.")
+        page.append(Gtk.Label(label=note, xalign=0, wrap=True))
+        self.footer(page, "session")
 
     def sound(self, page):
         for target, title in [("SINK", tr("Output")), ("SOURCE", tr("Input"))]:

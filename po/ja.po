@@ -652,6 +652,10 @@ msgid "Keyboard"
 msgstr "キーボード"
 
 #: data/settings.py
+msgid "Session"
+msgstr "セッション"
+
+#: data/settings.py
 msgid "Shortcuts"
 msgstr "ショートカット"
 
@@ -814,6 +818,14 @@ msgstr "システム既定に戻す"
 #: data/settings.py
 msgid "KAWARAWM_FONT is set"
 msgstr "KAWARAWM_FONT が指定されています"
+
+#: data/settings.py
+msgid "Open the previous windows at login"
+msgstr "ログイン時に前回の窓を開き直す"
+
+#: data/settings.py
+msgid "Window placement is saved automatically 30 seconds after windows change, and when you log out, restart or shut down from the power menu."
+msgstr "窓の配置は、窓が変わってから 30 秒後と、電源メニューからログアウト・再起動・シャットダウンしたときに自動で保存します。"
 
 #: data/settings.py
 msgid "Output"

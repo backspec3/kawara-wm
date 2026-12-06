@@ -92,6 +92,25 @@ impl Session {
     }
 }
 
+/// Every project as it was last seen, written while the session runs so the next login can
+/// open the same windows again. Separate from the sessions saved with "Save layout".
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct Autosave {
+    version: u32,
+    pub active_project: usize,
+    pub projects: Vec<Session>,
+}
+
+impl Autosave {
+    pub fn new(active_project: usize, projects: Vec<Session>) -> Self {
+        Self {
+            version: 1,
+            active_project,
+            projects,
+        }
+    }
+}
+
 pub struct Pending {
     pub slot: usize,
     pub first_order: u64,
@@ -109,6 +128,14 @@ pub struct Restore {
 }
 
 pub fn state_path(project: usize) -> io::Result<PathBuf> {
+    Ok(state_dir()?.join(format!("project-{}.json", project + 1)))
+}
+
+pub fn autosave_path() -> io::Result<PathBuf> {
+    Ok(state_dir()?.join("autosave.json"))
+}
+
+fn state_dir() -> io::Result<PathBuf> {
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -124,27 +151,38 @@ pub fn state_path(project: usize) -> io::Result<PathBuf> {
                 "No home directory for project sessions",
             )
         })?;
-    Ok(state
-        .join("kawarawm")
-        .join(format!("project-{}.json", project + 1)))
+    Ok(state.join("kawarawm"))
+}
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Invalid project session format")
+}
+
+fn valid(session: &Session) -> bool {
+    session.version == 1
+        && session
+            .focused
+            .is_none_or(|slot| slot < session.windows.len())
 }
 
 pub fn load(path: &Path) -> io::Result<Session> {
     let session: Session = serde_json::from_reader(io::BufReader::new(File::open(path)?))?;
-    if session.version != 1
-        || session
-            .focused
-            .is_some_and(|slot| slot >= session.windows.len())
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid project session format",
-        ));
+    if !valid(&session) {
+        return Err(invalid());
     }
     Ok(session)
 }
 
-pub fn save(path: &Path, session: &Session) -> io::Result<()> {
+pub fn load_autosave(path: &Path) -> io::Result<Autosave> {
+    let autosave: Autosave = serde_json::from_reader(io::BufReader::new(File::open(path)?))?;
+    if autosave.version != 1 || !autosave.projects.iter().all(valid) {
+        return Err(invalid());
+    }
+    Ok(autosave)
+}
+
+/// Writes `value` as JSON through a temporary file, so a crash never leaves half a file.
+pub fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -163,7 +201,7 @@ pub fn save(path: &Path, session: &Session) -> io::Result<()> {
             Err(error) => return Err(error),
         };
         let result = (|| {
-            serde_json::to_writer(&mut file, session)?;
+            serde_json::to_writer(&mut file, value)?;
             file.sync_all()?;
             fs::rename(&temporary, path)
         })();
@@ -219,6 +257,14 @@ mod tests {
         });
         save(&path, &session).unwrap();
         assert_eq!(load(&path).unwrap(), session);
+        fs::remove_file(path).unwrap();
+
+        let path = root.join("autosave.json");
+        let autosave = Autosave::new(1, vec![Session::new(Vec::new(), None), session]);
+        save(&path, &autosave).unwrap();
+        assert_eq!(load_autosave(&path).unwrap(), autosave);
+        fs::write(&path, r#"{"version":1,"active_project":0,"projects":[{"version":1,"windows":[],"focused":0}]}"#).unwrap();
+        assert!(load_autosave(&path).is_err());
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
     }

@@ -25,6 +25,7 @@ pub struct Config {
     pub night_light: NightLight,
     pub commands: Commands,
     pub game_mode: GameMode,
+    pub session: SessionSettings,
     pub autostart: Vec<String>,
     pub bindings: BTreeMap<String, String>,
     #[serde(rename = "rule")]
@@ -339,6 +340,14 @@ impl Default for Commands {
             backlight: None,
         }
     }
+}
+
+/// Window placement saved automatically while the session runs.
+#[derive(Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionSettings {
+    /// Open the windows of the previous session again at login.
+    pub restore_on_login: bool,
 }
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -961,6 +970,13 @@ mod tests {
         assert!(!is_steam_popup(Some("steam"), "Steam"));
         assert!(!is_steam_popup(Some("steam"), ""));
         assert!(parse("[game_mode]\nproject = 0").is_err());
+        assert!(!parse("").unwrap().session.restore_on_login);
+        assert!(
+            parse("[session]\nrestore_on_login = true")
+                .unwrap()
+                .session
+                .restore_on_login
+        );
     }
 
     #[test]

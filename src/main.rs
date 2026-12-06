@@ -34,7 +34,7 @@ mod watch;
 use config::{Chord, Config};
 use desktop::{Control, Desktop, PanelState, Task, Wallpaper, PANEL_HEIGHT};
 use events::{Event, Events, OsdKind};
-use session::{Pending, Placement, Restore, Session};
+use session::{Autosave, Pending, Placement, Restore, Session};
 use tiling::{tiles, LayoutKind, Tile};
 use transition::{step_project, Direction, Frame, Transition};
 
@@ -388,6 +388,22 @@ enum PointerAction {
     Resize,
 }
 
+/// How long after windows change the placement is written for the next login. Changes in
+/// between are written together.
+const AUTOSAVE_DELAY: Duration = Duration::from_secs(30);
+/// After choosing log out, restart or power off, windows close one by one; keep the placement
+/// saved at that moment instead of overwriting it with the half-closed session.
+const AUTOSAVE_HOLD: Duration = Duration::from_secs(120);
+/// Waits for displays, seats and autostarted windows before opening the previous session.
+const LOGIN_RESTORE_DELAY: Duration = Duration::from_secs(2);
+
+/// The previous session's projects, restored one after another at login.
+struct LoginRestore {
+    start: Instant,
+    projects: VecDeque<(usize, Session)>,
+    active_project: usize,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum SessionAction {
     Save,
@@ -487,6 +503,11 @@ struct Wm {
     applied_outputs: HashSet<String>,
     saved_state: Option<state::RuntimeState>,
     written_state: String,
+    /// When to write the autosave; nothing is scheduled while windows stay as they are.
+    autosave_deadline: Option<Instant>,
+    /// The last autosave, without desktop file ids, to notice changes cheaply.
+    autosaved: String,
+    login_restore: Option<LoginRestore>,
     internal_actions: HashMap<u32, PathBuf>,
     game_mode: bool,
     finished: bool,
@@ -846,7 +867,19 @@ impl Wm {
                 "No windows to save in this project",
             )));
         }
-        let apps = apps::catalog();
+        let saved = self.snapshot(seat, project, windows, &apps::catalog());
+        session::save(&session::state_path(project)?, &saved)?;
+        Ok(windows.len())
+    }
+
+    /// `windows` of `project` as a session. Without `apps`, desktop file ids are left out.
+    fn snapshot(
+        &self,
+        seat: &ObjectId,
+        project: usize,
+        windows: &[ObjectId],
+        apps: &[apps::App],
+    ) -> Session {
         let focused = self.seats[seat].1.last_focus[project]
             .as_ref()
             .map(|id| self.family_root(id.clone()))
@@ -858,7 +891,7 @@ impl Wm {
                 let desktop_id = window
                     .app_id
                     .as_deref()
-                    .and_then(|id| apps::for_window(&apps, id))
+                    .and_then(|id| apps::for_window(apps, id))
                     .and_then(|app| app.id.clone());
                 let monitor = self
                     .outputs
@@ -880,8 +913,72 @@ impl Wm {
         let mut saved = Session::new(placements, focused);
         saved.layout = Some(self.layouts[project]);
         saved.tile_profiles = self.tile_profiles[project].clone();
-        session::save(&session::state_path(project)?, &saved)?;
-        Ok(windows.len())
+        saved
+    }
+
+    fn autosave_snapshot(&self, seat: &ObjectId, apps: &[apps::App]) -> Autosave {
+        let projects = (0..PROJECT_COUNT)
+            .map(|project| self.snapshot(seat, project, &self.project_windows(project), apps))
+            .collect();
+        Autosave::new(self.active_project, projects)
+    }
+
+    /// Writes the autosave once its time has come.
+    fn autosave(&mut self) {
+        if self.login_restore.is_some()
+            || self
+                .autosave_deadline
+                .is_none_or(|deadline| Instant::now() < deadline)
+        {
+            return;
+        }
+        self.autosave_deadline = None;
+        self.write_autosave();
+    }
+
+    /// Windows changed: write the autosave a little later, unless it is already due.
+    fn schedule_autosave(&mut self) {
+        if self.autosave_deadline.is_none() {
+            self.autosave_deadline = Some(Instant::now() + AUTOSAVE_DELAY);
+        }
+    }
+
+    fn write_autosave(&mut self) {
+        let Some(seat) = self.seats.keys().next().cloned() else {
+            return;
+        };
+        // Reading every desktop file each minute would be wasted work: compare without them.
+        let sketch = serde_json::to_string(&self.autosave_snapshot(&seat, &[])).unwrap_or_default();
+        if sketch == self.autosaved {
+            return;
+        }
+        let autosave = self.autosave_snapshot(&seat, &apps::catalog());
+        match session::autosave_path().and_then(|path| session::save(&path, &autosave)) {
+            Ok(()) => self.autosaved = sketch,
+            Err(error) => log!("autosave: {error}"),
+        }
+    }
+
+    /// Opens the projects of the previous session one at a time, then shows the project that
+    /// was active.
+    fn advance_login_restore(&mut self) {
+        let Some(login) = self.login_restore.as_mut() else {
+            return;
+        };
+        if self.restore.is_some() || Instant::now() < login.start {
+            return;
+        }
+        let Some(seat) = self.seats.keys().next().cloned() else {
+            return;
+        };
+        if let Some((project, saved)) = login.projects.pop_front() {
+            self.begin_restore(&seat, project, saved);
+            return;
+        }
+        let active = login.active_project;
+        self.login_restore = None;
+        self.switch_project(active);
+        self.schedule_autosave();
     }
 
     fn project_session(&mut self, seat: &ObjectId, project: usize, action: SessionAction) {
@@ -938,6 +1035,12 @@ impl Wm {
                 error
             }
         })?;
+        self.begin_restore(seat, project, saved);
+        Ok(())
+    }
+
+    /// Reuses the open windows that match `saved` and launches the apps of the rest.
+    fn begin_restore(&mut self, seat: &ObjectId, project: usize, saved: Session) {
         self.switch_project(project);
         if let Some(layout) = saved.layout {
             self.layouts[project] = layout;
@@ -980,7 +1083,6 @@ impl Wm {
             "Restoring project {project}…",
             project = project + 1
         ));
-        Ok(())
     }
 
     fn apply_placement(
@@ -1145,6 +1247,10 @@ impl Wm {
             Some(self.battery_deadline),
             self.desktop.notifications.next_deadline(),
             self.sleep_release,
+            match &self.login_restore {
+                Some(login) => Some(login.start),
+                None => self.autosave_deadline,
+            },
         ]
         .into_iter()
         .flatten()
@@ -2024,6 +2130,14 @@ impl Wm {
     }
 
     fn power(&mut self, action: PowerAction) {
+        if matches!(
+            action,
+            PowerAction::Logout | PowerAction::Reboot | PowerAction::PowerOff
+        ) && self.login_restore.is_none()
+        {
+            self.write_autosave();
+            self.autosave_deadline = Some(Instant::now() + AUTOSAVE_HOLD);
+        }
         match action {
             PowerAction::Lock => self.lock(),
             PowerAction::Logout => {
@@ -2403,6 +2517,9 @@ impl Wm {
                 log!("runtime state: {error}");
             }
             self.written_state = encoded;
+            // Windows opened, closed or moved between projects, displays or tiles: save for
+            // the next login too. Full screen and focus alone wait for the next such change.
+            self.schedule_autosave();
         }
     }
 
@@ -2847,6 +2964,7 @@ impl Wm {
         self.apply_actions(qh);
         self.handle_window_requests();
         self.advance_restore();
+        self.advance_login_restore();
         self.update_tile_resizes();
         self.update_drags();
         self.arrange_windows();
@@ -2854,6 +2972,7 @@ impl Wm {
         self.sync_desktop_focus();
         self.sync_services(qh);
         self.save_runtime_state();
+        self.autosave();
     }
 
     fn floating_offset(&self, window: &Window, output: &Output) -> Point {
@@ -4016,6 +4135,30 @@ fn start_services(events: &Events) -> (Option<bus::Session>, Option<bus::System>
     (session, system)
 }
 
+/// The previous session's projects that had windows, or nothing to restore.
+fn login_restore() -> Option<LoginRestore> {
+    let autosave = session::autosave_path()
+        .and_then(|path| session::load_autosave(&path))
+        .map_err(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                log!("previous session: {error}");
+            }
+        })
+        .ok()?;
+    let projects: VecDeque<_> = autosave
+        .projects
+        .into_iter()
+        .take(PROJECT_COUNT)
+        .enumerate()
+        .filter(|(_, saved)| !saved.windows.is_empty())
+        .collect();
+    (!projects.is_empty()).then(|| LoginRestore {
+        start: Instant::now() + LOGIN_RESTORE_DELAY,
+        projects,
+        active_project: autosave.active_project.min(PROJECT_COUNT - 1),
+    })
+}
+
 fn bind_optional<I>(
     globals: &GlobalList,
     qh: &QueueHandle<Wm>,
@@ -4136,6 +4279,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         applied_outputs: HashSet::new(),
         saved_state,
         written_state: String::new(),
+        autosave_deadline: None,
+        autosaved: String::new(),
+        login_restore: None,
         internal_actions: HashMap::new(),
         game_mode: false,
         finished: false,
@@ -4155,6 +4301,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     if !restarted {
         autostart::run(&wm.config);
+        if wm.config.session.restore_on_login {
+            wm.login_restore = login_restore();
+        }
     } else {
         log!("restarted; windows keep their projects");
     }

@@ -253,6 +253,12 @@ Tile splits adjusted by dragging are kept per project, display, layout and numbe
 
 Sessions are saved in `$XDG_STATE_HOME/kawarawm/project-N.json`, or `~/.local/state/kawarawm/` when that is unset. Apps without a window identity or launch command, and apps that ignore requests for several windows, are listed as not restored. Files, browser tabs and commands inside terminals depend on each app's own session restore.
 
+### Automatic saving and restoring at login
+
+The placement of every project is saved automatically 30 seconds after windows open, close or move, with the changes in between saved together; nothing runs while windows stay as they are. It is also saved when you choose log out, restart or power off in the panel's power menu. It is written to `$XDG_STATE_HOME/kawarawm/autosave.json`, a separate file from the projects saved with **Save layout**.
+
+With `restore_on_login = true` in `[session]` of the configuration file, the previous session's windows open again at login. Projects that had windows are restored one after another, then the project shown last is shown again. By default nothing is restored. The **Session** page of the settings window switches this too. When KawaraWM restarts after a crash, it puts windows back regardless of this setting.
+
 ## Quick settings
 
 - **Wi-Fi** uses NetworkManager's `nmcli` to turn Wi-Fi on and off, rescan and connect. A new secured network asks for its password in a terminal. Use `nm-connection-editor` for advanced settings.
@@ -286,6 +292,7 @@ Main sections:
 | `[idle]` | Seconds until locking and until the screen turns off, locking before suspend |
 | `[night_light]` | Night light hours and color temperature |
 | `[game_mode]` | The game project, windows game mode keeps open, Steam rules |
+| `[session]` | Whether the previous session's windows open again at login (`restore_on_login`) |
 | `[commands]` | Lock, polkit agent, display settings, screenshot folder, backlight |
 | `[bindings]` | Key bindings, such as `"Super+B" = "spawn firefox"` or `"Super+D" = "files ~/Downloads"`; `"none"` disables a key |
 | `[[rule]]` | Per-window rules. Match by `app_id` and `title` (`*` works as a wildcard) and set the project, display, floating, maximized, full screen or size |
