@@ -59,6 +59,15 @@ sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-p
 
 更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
 
+pacman のパッケージとして入れることもできます。`packaging/arch` の PKGBUILD は GitHub の最新の `main` をビルドして `/usr` に入れ、ポータルと Xwayland も一緒に入れます。
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+更新するときは、そこでもう一度 `makepkg -si` を実行します。削除は `sudo pacman -R kawarawm-git` です。
+
 ### Ubuntu 系（Ubuntu・Linux Mint・Pop!_OS など）
 
 Ubuntu の公式リポジトリには River がありません。River 0.5 系は [River のリポジトリ](https://codeberg.org/river/river) の手順に従ってソースからビルドし、`river -version` で確認してください。Rust はリポジトリの `cargo` が古い場合があるため、[rustup](https://rustup.rs) で入れます。

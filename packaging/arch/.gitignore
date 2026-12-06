@@ -1,0 +1,6 @@
+# makepkg output
+/kawara-wm/
+/src/
+/pkg/
+/*.pkg.tar.*
+/*.log

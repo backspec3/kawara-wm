@@ -59,6 +59,15 @@ sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-p
 
 To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
 
+You can also install it as a pacman package. The PKGBUILD in `packaging/arch` builds the latest `main` from GitHub into `/usr`, and pulls in the portals and Xwayland:
+
+```sh
+cd packaging/arch
+makepkg -si
+```
+
+To update, run `makepkg -si` there again. Remove it with `sudo pacman -R kawarawm-git`.
+
 ### Ubuntu-based systems (Ubuntu, Linux Mint, Pop!_OS and others)
 
 Ubuntu's official archive has no River. Build River 0.5 from source following [River's repository](https://codeberg.org/river/river), and check it with `river -version`. The archive's `cargo` can be too old, so install Rust with [rustup](https://rustup.rs).

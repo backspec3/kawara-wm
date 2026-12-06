@@ -3,6 +3,7 @@
 #   ./scripts/install                 # into ~/.local (no root needed)
 #   sudo ./scripts/install /usr/local # also makes the session appear in display managers
 #   ./scripts/install --uninstall [PREFIX]
+#   DESTDIR=/tmp/pkg ./scripts/install /usr  # stage for a package (needs a built binary)
 set -eu
 
 project_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -16,29 +17,34 @@ bin="$prefix/bin"
 libexec="$prefix/libexec/kawarawm"
 share="$prefix/share/kawarawm"
 sessions="$prefix/share/wayland-sessions"
+# Files go under DESTDIR; the paths written into them stay those of the real prefix.
+destdir=${DESTDIR:-}
 
 if [ "$uninstall" = 1 ]; then
-    rm -f "$bin/kawara-wm" "$bin/kawarawm-session" "$sessions/kawarawm.desktop"
-    rm -rf "$libexec" "$share"
-    echo "Removed KawaraWM from $prefix"
+    rm -f "$destdir$bin/kawara-wm" "$destdir$bin/kawarawm-session" \
+        "$destdir$sessions/kawarawm.desktop"
+    rm -rf "$destdir$libexec" "$destdir$share"
+    echo "Removed KawaraWM from $destdir$prefix"
     exit 0
 fi
 
-if [ -n "${SUDO_USER:-}" ] && [ ! -x "$project_dir/target/release/kawara-wm" ]; then
-    echo "Build first as your user: cargo build --release --locked" >&2
-    exit 1
-fi
-if [ -z "${SUDO_USER:-}" ]; then
+if [ -n "${SUDO_USER:-}$destdir" ]; then
+    if [ ! -x "$project_dir/target/release/kawara-wm" ]; then
+        echo "Build first as your user: cargo build --release --locked" >&2
+        exit 1
+    fi
+else
     cargo build --release --locked --manifest-path "$project_dir/Cargo.toml"
 fi
 
-install -Dm755 "$project_dir/target/release/kawara-wm" "$bin/kawara-wm"
-install -Dm755 "$project_dir/scripts/start-desktop" "$libexec/start-desktop"
-install -Dm644 "$project_dir/data/config.toml" "$share/config.toml"
-install -Dm644 "$project_dir/data/settings.py" "$share/settings.py"
+install -Dm755 "$project_dir/target/release/kawara-wm" "$destdir$bin/kawara-wm"
+install -Dm755 "$project_dir/scripts/start-desktop" "$destdir$libexec/start-desktop"
+install -Dm644 "$project_dir/data/config.toml" "$destdir$share/config.toml"
+install -Dm644 "$project_dir/data/settings.py" "$destdir$share/settings.py"
 install -Dm644 "$project_dir/data/xdg/xdg-desktop-portal/kawarawm-portals.conf" \
-    "$share/xdg/xdg-desktop-portal/kawarawm-portals.conf"
-cat > "$bin/kawarawm-session" <<SESSION
+    "$destdir$share/xdg/xdg-desktop-portal/kawarawm-portals.conf"
+install -d "$destdir$bin"
+cat > "$destdir$bin/kawarawm-session" <<SESSION
 #!/bin/sh
 export KAWARAWM_EXECUTABLE="$bin/kawara-wm"
 export KAWARAWM_DATA_DIR="$share"
@@ -47,11 +53,15 @@ if [ -n "\${WAYLAND_DISPLAY:-}\${DISPLAY:-}" ]; then
 fi
 exec "$libexec/start-desktop" --session
 SESSION
-chmod 755 "$bin/kawarawm-session"
+chmod 755 "$destdir$bin/kawarawm-session"
 sed "s|^Exec=.*|Exec=$bin/kawarawm-session|; s|^TryExec=.*|TryExec=$bin/kawarawm-session|" \
     "$project_dir/data/kawarawm.desktop" > "$project_dir/target/kawarawm.desktop"
-install -Dm644 "$project_dir/target/kawarawm.desktop" "$sessions/kawarawm.desktop"
+install -Dm644 "$project_dir/target/kawarawm.desktop" "$destdir$sessions/kawarawm.desktop"
 
+if [ -n "$destdir" ]; then
+    echo "Staged KawaraWM for $prefix in $destdir"
+    exit 0
+fi
 echo "Installed KawaraWM into $prefix"
 echo "  Start from a TTY:         $bin/kawarawm-session"
 case $prefix in
