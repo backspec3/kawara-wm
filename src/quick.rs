@@ -1,6 +1,8 @@
-use crate::{apps, locale::tr, Wm};
+use crate::{apps, locale::tr, sound, tr, Wm};
 use std::{
     collections::HashSet,
+    env,
+    path::PathBuf,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread,
@@ -45,7 +47,7 @@ pub enum Operation {
     VolumeSlider,
     SetVolume(u8),
     Mute,
-    Output(u32),
+    Output(sound::Target),
     Settings(Kind),
 }
 
@@ -360,6 +362,20 @@ fn saved_wifi() -> HashSet<String> {
         .collect()
 }
 
+fn audio_entries(outputs: Vec<sound::Output>) -> impl Iterator<Item = Entry> {
+    outputs.into_iter().map(|output| {
+        (
+            if output.selected {
+                format!("✓  {}", output.label)
+            } else {
+                output.label
+            },
+            Operation::Output(output.target),
+        )
+    })
+}
+
+/// The sinks `wpctl status` lists, for systems without `pw-dump`.
 fn audio_outputs(value: &str) -> impl Iterator<Item = Entry> + '_ {
     let mut sinks = false;
     value.lines().filter_map(move |line| {
@@ -383,7 +399,7 @@ fn audio_outputs(value: &str) -> impl Iterator<Item = Entry> + '_ {
             } else {
                 label.to_owned()
             },
-            Operation::Output(id.trim().parse().ok()?),
+            Operation::Output(sound::Target::Node(id.trim().parse().ok()?)),
         ))
     })
 }
@@ -492,9 +508,12 @@ fn menu(kind: Kind, status: &Status, rescan: bool) -> Menu {
             ));
             menu.entries
                 .push((settings.into(), Operation::Settings(kind)));
-            match run(3, "wpctl", &["status"]) {
-                Ok(value) => menu.entries.extend(audio_outputs(&value)),
-                Err(error) => menu.message = error,
+            match run(3, "pw-dump", &[]).and_then(|dump| sound::outputs(&dump)) {
+                Ok(outputs) => menu.entries.extend(audio_entries(outputs)),
+                Err(_) => match run(3, "wpctl", &["status"]) {
+                    Ok(value) => menu.entries.extend(audio_outputs(&value)),
+                    Err(error) => menu.message = error,
+                },
             }
         }
         _ => {
@@ -534,9 +553,44 @@ fn apply(operation: Operation) -> Result<(), String> {
         Operation::Mute => {
             run(3, "wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]).map(drop)
         }
-        Operation::Output(id) => run(3, "wpctl", &["set-default", &id.to_string()]).map(drop),
+        Operation::Output(target) => select_output(target),
         Operation::Settings(_) | Operation::VolumeSlider => Ok(()),
     }
+}
+
+/// Switches the card to the output's profile and route if needed, waits for its sink
+/// to appear and makes that sink the default.
+fn select_output(target: sound::Target) -> Result<(), String> {
+    let (device, route, profile) = match target {
+        sound::Target::Node(id) => {
+            return run(3, "wpctl", &["set-default", &id.to_string()]).map(drop);
+        }
+        sound::Target::Route {
+            device,
+            route,
+            profile,
+        } => (device, route, profile),
+    };
+    let device_id = device.to_string();
+    if let Some(profile) = profile {
+        run(3, "wpctl", &["set-profile", &device_id, &profile.to_string()])?;
+    }
+    let mut routed = false;
+    for _ in 0..20 {
+        match sound::route_state(&run(3, "pw-dump", &[])?, device, route)? {
+            sound::RouteState::Ready(sink) => {
+                return run(3, "wpctl", &["set-default", &sink.to_string()]).map(drop);
+            }
+            sound::RouteState::Inactive { card_device } if !routed => {
+                routed = true;
+                let param = format!("{{ index: {route}, device: {card_device}, save: true }}");
+                run(3, "pw-cli", &["set-param", &device_id, "Route", &param])?;
+            }
+            _ => {}
+        }
+        thread::sleep(Duration::from_millis(150));
+    }
+    Err(tr("The audio output did not start").into())
 }
 
 fn wifi_connect_command(bssid: &str) -> [&str; 6] {
@@ -550,16 +604,78 @@ fn launch(operation: &Operation) -> Option<Result<(), String>> {
             args[1] = "90";
             Some(apps::wifi_password(&args).map_err(|error| error.to_string()))
         }
-        Operation::Settings(kind) => {
-            let program = match kind {
-                Kind::Wifi => "nm-connection-editor",
-                Kind::Bluetooth => "blueman-manager",
-                Kind::Audio => "pavucontrol",
-            };
-            Some(apps::spawn(program, &[]).map_err(|error| format!("{program}: {error}")))
-        }
+        Operation::Settings(kind) => Some(open_settings(*kind)),
         _ => None,
     }
+}
+
+enum App {
+    Program(&'static str, &'static [&'static str]),
+    /// A flatpak application, started through the launcher flatpak exports for it.
+    Flatpak(&'static str),
+    /// A GNOME Settings panel.
+    Gnome(&'static str),
+}
+
+/// The apps each menu's settings entry tries, in order. The first is suggested when none is installed.
+fn settings_apps(kind: Kind) -> &'static [App] {
+    match kind {
+        Kind::Wifi => &[
+            App::Program("nm-connection-editor", &[]),
+            App::Gnome("wifi"),
+            App::Program("systemsettings", &["kcm_networkmanagement"]),
+        ],
+        Kind::Bluetooth => &[
+            App::Program("blueman-manager", &[]),
+            App::Gnome("bluetooth"),
+            App::Program("systemsettings", &["kcm_bluetooth"]),
+        ],
+        Kind::Audio => &[
+            App::Program("pavucontrol", &[]),
+            App::Program("pwvucontrol", &[]),
+            App::Flatpak("org.pulseaudio.pavucontrol"),
+            App::Flatpak("com.saivert.pwvucontrol"),
+            App::Gnome("sound"),
+            App::Program("systemsettings", &["kcm_pulseaudio"]),
+        ],
+    }
+}
+
+fn flatpak_launcher(id: &str) -> Option<PathBuf> {
+    let user = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    user.map(|data| data.join("flatpak"))
+        .into_iter()
+        .chain([PathBuf::from("/var/lib/flatpak")])
+        .map(|root| root.join("exports/bin").join(id))
+        .find(|launcher| apps::executable(launcher.as_os_str()))
+}
+
+fn open_settings(kind: Kind) -> Result<(), String> {
+    for app in settings_apps(kind) {
+        let started = match app {
+            App::Program(program, args) if apps::executable(program.as_ref()) => {
+                apps::spawn(program, args)
+            }
+            App::Flatpak(id) => match flatpak_launcher(id) {
+                Some(launcher) => apps::spawn(&launcher.to_string_lossy(), &[]),
+                None => continue,
+            },
+            // GNOME Settings exits at once unless it believes it runs under GNOME.
+            App::Gnome(panel) if apps::executable("gnome-control-center".as_ref()) => apps::spawn(
+                "env",
+                &["XDG_CURRENT_DESKTOP=GNOME", "gnome-control-center", panel],
+            ),
+            _ => continue,
+        };
+        return started.map_err(|error| error.to_string());
+    }
+    let program = match settings_apps(kind).first() {
+        Some(App::Program(program, _)) => program,
+        _ => "",
+    };
+    Err(tr!("Install {program} to open these settings", program = program))
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -615,7 +731,10 @@ mod tests {
         assert_eq!(
             audio_outputs("Audio\n ├─ Sinks:\n │  *  53. Headphones [vol: 0.34]\n │     59. Speakers [vol: 1.00]\n ├─ Sources:\n │  *  54. Mic [vol: 1.00]")
                 .collect::<Vec<_>>(),
-            [("✓  Headphones".into(), Operation::Output(53)), ("Speakers".into(), Operation::Output(59))]
+            [
+                ("✓  Headphones".into(), Operation::Output(sound::Target::Node(53))),
+                ("Speakers".into(), Operation::Output(sound::Target::Node(59)))
+            ]
         );
     }
 }

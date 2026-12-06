@@ -599,6 +599,14 @@ msgstr ""
 msgid "Mute"
 msgstr ""
 
+#: src/quick.rs
+msgid "The audio output did not start"
+msgstr ""
+
+#: src/quick.rs
+msgid "Install {program} to open these settings"
+msgstr ""
+
 #: src/screenshot.rs
 msgid "Install grim to take screenshots"
 msgstr ""

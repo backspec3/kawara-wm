@@ -24,6 +24,7 @@ mod quick;
 mod screenshot;
 mod session;
 mod settings;
+mod sound;
 mod state;
 mod tiling;
 mod transition;
