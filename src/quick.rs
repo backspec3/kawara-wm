@@ -573,7 +573,11 @@ fn select_output(target: sound::Target) -> Result<(), String> {
     };
     let device_id = device.to_string();
     if let Some(profile) = profile {
-        run(3, "wpctl", &["set-profile", &device_id, &profile.to_string()])?;
+        run(
+            3,
+            "wpctl",
+            &["set-profile", &device_id, &profile.to_string()],
+        )?;
     }
     let mut routed = false;
     for _ in 0..20 {
@@ -675,7 +679,10 @@ fn open_settings(kind: Kind) -> Result<(), String> {
         Some(App::Program(program, _)) => program,
         _ => "",
     };
-    Err(tr!("Install {program} to open these settings", program = program))
+    Err(tr!(
+        "Install {program} to open these settings",
+        program = program
+    ))
 }
 
 fn on_off(on: bool) -> &'static str {

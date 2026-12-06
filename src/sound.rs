@@ -65,9 +65,9 @@ fn number(value: &Value) -> Option<u32> {
 }
 
 fn numbers(value: &Value) -> Vec<u32> {
-    value
-        .as_array()
-        .map_or_else(Vec::new, |values| values.iter().filter_map(number).collect())
+    value.as_array().map_or_else(Vec::new, |values| {
+        values.iter().filter_map(number).collect()
+    })
 }
 
 fn objects(dump: &str) -> Result<Vec<Value>, String> {
@@ -83,7 +83,10 @@ fn props(object: &Value) -> &Value {
 }
 
 fn params<'a>(object: &'a Value, name: &str) -> impl Iterator<Item = &'a Value> {
-    object["info"]["params"][name].as_array().into_iter().flatten()
+    object["info"]["params"][name]
+        .as_array()
+        .into_iter()
+        .flatten()
 }
 
 fn sinks(objects: &[Value]) -> Vec<Sink> {
@@ -194,8 +197,8 @@ fn profile_for(device: &Value, route: &Route) -> Result<Option<u32>, ()> {
 pub fn outputs(dump: &str) -> Result<Vec<Output>, String> {
     let objects = objects(dump)?;
     let sinks = sinks(&objects);
-    let default = default_sink(&objects)
-        .and_then(|name| sinks.iter().find(|sink| sink.name == name));
+    let default =
+        default_sink(&objects).and_then(|name| sinks.iter().find(|sink| sink.name == name));
     let mut outputs = Vec::new();
     let mut routed = HashSet::new();
     for (id, device) in audio_devices(&objects) {
@@ -230,9 +233,8 @@ pub fn outputs(dump: &str) -> Result<Vec<Output>, String> {
                     format!("{} · {name}", route.description)
                 },
                 selected: playing.is_some()
-                    && default.is_some_and(|sink| {
-                        sink.device == Some(id) && sink.card_device == playing
-                    }),
+                    && default
+                        .is_some_and(|sink| sink.device == Some(id) && sink.card_device == playing),
                 target: Target::Route {
                     device: id,
                     route: route.index,
@@ -266,8 +268,13 @@ pub fn route_state(dump: &str, device: u32, route: u32) -> Result<RouteState, St
             .iter()
             .find(|sink| sink.device == Some(device) && sink.card_device == Some(card_device))
     };
-    if let Some(&(_, card_device)) = active_routes(card).iter().find(|(index, _)| *index == route) {
-        return Ok(sink_on(card_device).map_or(RouteState::Missing, |sink| RouteState::Ready(sink.id)));
+    if let Some(&(_, card_device)) = active_routes(card)
+        .iter()
+        .find(|(index, _)| *index == route)
+    {
+        return Ok(
+            sink_on(card_device).map_or(RouteState::Missing, |sink| RouteState::Ready(sink.id))
+        );
     }
     let devices = output_routes(card)
         .into_iter()
@@ -277,7 +284,9 @@ pub fn route_state(dump: &str, device: u32, route: u32) -> Result<RouteState, St
     Ok(devices
         .into_iter()
         .find(|&card_device| sink_on(card_device).is_some())
-        .map_or(RouteState::Missing, |card_device| RouteState::Inactive { card_device }))
+        .map_or(RouteState::Missing, |card_device| RouteState::Inactive {
+            card_device,
+        }))
 }
 
 #[cfg(test)]
@@ -338,17 +347,29 @@ mod tests {
                 Output {
                     label: "Analog Output · C-Media(R) Audio".into(),
                     selected: false,
-                    target: Target::Route { device: 58, route: 2, profile: None },
+                    target: Target::Route {
+                        device: 58,
+                        route: 2,
+                        profile: None
+                    },
                 },
                 Output {
                     label: "HDMI / DisplayPort · N2F".into(),
                     selected: false,
-                    target: Target::Route { device: 59, route: 0, profile: Some(1) },
+                    target: Target::Route {
+                        device: 59,
+                        route: 0,
+                        profile: Some(1)
+                    },
                 },
                 Output {
                     label: "HDMI / DisplayPort 2 · M237WS".into(),
                     selected: true,
-                    target: Target::Route { device: 59, route: 1, profile: None },
+                    target: Target::Route {
+                        device: 59,
+                        route: 1,
+                        profile: None
+                    },
                 },
                 Output {
                     label: "Easy Effects Sink".into(),
@@ -364,7 +385,13 @@ mod tests {
         assert_eq!(route_state(DUMP, 59, 1), Ok(RouteState::Ready(57)));
         assert_eq!(route_state(DUMP, 59, 0), Ok(RouteState::Missing));
         assert_eq!(route_state(DUMP, 58, 3), Ok(RouteState::Missing));
-        let switched = DUMP.replace(r#""Route": [{"index": 1, "direction": "Output", "device": 5}]"#, r#""Route": []"#);
-        assert_eq!(route_state(&switched, 59, 1), Ok(RouteState::Inactive { card_device: 5 }));
+        let switched = DUMP.replace(
+            r#""Route": [{"index": 1, "direction": "Output", "device": 5}]"#,
+            r#""Route": []"#,
+        );
+        assert_eq!(
+            route_state(&switched, 59, 1),
+            Ok(RouteState::Inactive { card_device: 5 })
+        );
     }
 }
