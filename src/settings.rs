@@ -1,5 +1,5 @@
 use crate::{
-    config::{self, Config, WallpaperMode},
+    config::{self, Config, Theme, WallpaperMode},
     desktop::Wallpaper,
     events::{Event, Events},
     input, paint, PROJECT_COUNT,
@@ -141,6 +141,7 @@ pub fn binding_list(config: &Config) -> Vec<(String, String)> {
 pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value {
     json!({
         "page": page, "wallpaper": config.appearance.wallpaper,
+        "theme": match config.appearance.theme { Theme::Dark => "dark", Theme::Light => "light" },
         "wallpaper_mode": match config.appearance.wallpaper_mode {
             WallpaperMode::Fill => "fill", WallpaperMode::Fit => "fit",
             WallpaperMode::Stretch => "stretch", WallpaperMode::Center => "center",
@@ -254,7 +255,7 @@ pub fn edit(
     for (key, v) in changes {
         let string = || v.as_str().ok_or_else(|| format!("{key} must be text"));
         match (page, key.as_str()) {
-            ("wallpaper", "wallpaper" | "wallpaper_mode") => set_text(
+            ("wallpaper", "wallpaper" | "wallpaper_mode" | "theme") => set_text(
                 update_table(&mut document, "appearance")?,
                 &key,
                 Some(string()?),

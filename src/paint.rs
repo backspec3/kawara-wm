@@ -261,7 +261,8 @@ pub fn wrap(fonts: &Fonts, text: &str, size: f32, width: f32, max_lines: usize) 
     lines
 }
 
-pub fn background() -> Canvas {
+/// The built-in wallpaper: a soft glow and a ribbon over a dark or a light ground.
+pub fn background(light: bool) -> Canvas {
     let mut image = Canvas::new(288, 164, 1, 0x101927);
     for y in 0..image.height {
         for x in 0..image.width {
@@ -273,9 +274,24 @@ pub fn background() -> Canvas {
                 .max(0.0)
                 .powi(2);
             let noise = ((x * 17 + y * 23) % 7) as f32 / 7.0;
-            let red = (15.0 + 10.0 * glow + 4.0 * ribbon + noise) as u32;
-            let green = (24.0 + 30.0 * glow + 11.0 * ribbon + noise) as u32;
-            let blue = (39.0 + 39.0 * glow + 13.0 * ribbon + noise) as u32;
+            let (red, green, blue) = if light {
+                (
+                    148.0 + 34.0 * glow - 14.0 * ribbon + noise,
+                    160.0 + 34.0 * glow - 4.0 * ribbon + noise,
+                    176.0 + 30.0 * glow + noise,
+                )
+            } else {
+                (
+                    15.0 + 10.0 * glow + 4.0 * ribbon + noise,
+                    24.0 + 30.0 * glow + 11.0 * ribbon + noise,
+                    39.0 + 39.0 * glow + 13.0 * ribbon + noise,
+                )
+            };
+            let (red, green, blue) = (
+                red.min(255.0) as u32,
+                green.min(255.0) as u32,
+                blue.min(255.0) as u32,
+            );
             image.pixel(x, y, red << 16 | green << 8 | blue, 255);
         }
     }

@@ -2145,7 +2145,11 @@ impl Wm {
     fn apply_config(&mut self, config: Config, error: Option<String>) {
         let font_changed = config.appearance.font != self.config.appearance.font
             || config.appearance.font_index != self.config.appearance.font_index;
+        let theme_changed = config.appearance.theme != self.config.appearance.theme;
         self.config = config;
+        if theme_changed {
+            self.desktop.set_theme(self.config.appearance.theme);
+        }
         tiling::set_gap(self.config.general.gap);
         self.animations = self.manager.version() >= 2
             && self.config.general.animations

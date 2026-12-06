@@ -17,6 +17,7 @@
 # xdg_autostart = true     # ~/.config/autostart and /etc/xdg/autostart
 
 [appearance]
+# theme = "dark"           # dark / light: colors of the panel, menus and notifications
 # font = "/usr/share/fonts/google-noto-sans-cjk-fonts/NotoSansCJK-Regular.ttc"
 # wallpaper = "~/Pictures/wallpaper.jpg"   # PNG or JPEG
 # wallpaper_mode = "fill"  # fill / fit / stretch / center

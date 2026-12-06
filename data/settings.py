@@ -302,6 +302,14 @@ class Settings:
         return False
 
     def wallpaper(self, page):
+        self.theme = Gtk.ComboBoxText()
+        for key, title in [("dark", tr("Dark")), ("light", tr("Light"))]:
+            self.theme.append(key, title)
+        self.theme.set_active_id(self.initial["theme"])
+        # The colors apply as soon as they are chosen, without the Apply button further down.
+        self.theme.connect("changed", lambda combo: combo.get_active_id() != self.initial["theme"]
+                           and self.apply("wallpaper", {"theme": combo.get_active_id()}))
+        self.labeled(page, tr("Panel and menu colors"), self.theme)
         self.wallpaper_path = self.initial.get("wallpaper") or ""
         self.wallpaper_label = Gtk.Label(label=self.wallpaper_path or tr("Built-in wallpaper"),
                                          xalign=0, wrap=True, selectable=True)

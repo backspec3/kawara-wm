@@ -265,7 +265,7 @@ The settings apps can be installed separately. When running from Distrobox, inst
 
 The gear on the panel or **Super+,** opens **KawaraWM Settings**. Right-clicking the desktop and choosing **Change wallpaper…** opens the wallpaper page directly. The settings window needs Python 3, PyGObject and GTK 4.
 
-- **Wallpaper**: choose a PNG or JPEG and how it is shown, and preview it on the desktop. **Apply** saves it; a preview alone is undone when the window closes.
+- **Wallpaper**: choose a PNG or JPEG and how it is shown, and preview it on the desktop. **Apply** saves it; a preview alone is undone when the window closes. The page also chooses dark or light colors for the panel and menus.
 - **Display**: also opens from **Display settings…** in the notification center. Drag the connected displays in the preview to arrange them, and change resolution and refresh rate, scale, rotation, position, and whether each display is on. **Apply** saves them to `[[output]]` in the configuration and applies every display at once with `wlr-randr`. Unless you press **Keep** within 15 seconds, the previous settings come back. **Advanced display settings…** opens `display_settings` from `[commands]` (`wdisplays` by default).
 - **Font**: pick the typeface for the panel and launcher from the installed fonts. The preview shows Japanese as well.
 - **Sound**: changes to the output and input devices, volume and mute take effect immediately. **Open detailed sound settings…** opens `pavucontrol`.
@@ -280,7 +280,7 @@ Main sections:
 | --- | --- |
 | `autostart` | Commands to start at login. XDG autostart such as `~/.config/autostart` is supported as well |
 | `[general]` | Terminal, file manager, animations, default layout, gaps between windows, main width, 12-hour clock |
-| `[appearance]` | Font, wallpaper (PNG or JPEG) and how it is shown, border width and color, cursor theme |
+| `[appearance]` | Colors (`theme = "dark"` or `"light"`), font, wallpaper (PNG or JPEG) and how it is shown, border width and color, cursor theme |
 | `[keyboard]` | Layouts (several, such as `"jp,us"`), options, key repeat, Num Lock. Without a layout, the system layout (set with `localectl`) is used |
 | `[touchpad]`, `[mouse]` | Tap, natural scrolling, disable while typing, acceleration, click method, scroll speed |
 | `[idle]` | Seconds until locking and until the screen turns off, locking before suspend |
@@ -307,7 +307,7 @@ cargo test                  # unit tests
 KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored   # draw the panel and menus as PNG files
 ```
 
-`smoke-test` needs River. With `foot` it also checks tiling and rules, and with `gdbus` the D-Bus services. Starting with `KAWARAWM_DEBUG=1` logs changes to the window layout.
+`smoke-test` needs River. With `foot` it also checks tiling and rules, and with `gdbus` the D-Bus services. Starting with `KAWARAWM_DEBUG=1` logs changes to the window layout. Add `KAWARAWM_PREVIEW_THEME=light` to draw them in the light theme.
 
 ## Translations
 

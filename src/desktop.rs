@@ -1,7 +1,7 @@
 use crate::{
     apps,
     clock::{relative, LocalTime},
-    config::WallpaperMode,
+    config::{Theme, WallpaperMode},
     image::Rgba,
     locale::tr,
     notify::{Notification, Notifications, Urgency},
@@ -21,6 +21,7 @@ use std::{
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
     ptr::NonNull,
+    sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
 use wayland_client::{
@@ -44,17 +45,77 @@ use xkb::keysyms;
 use xkbcommon_dl as xkb;
 
 pub const PANEL_HEIGHT: i32 = 48;
-const INK: u32 = 0xf3f6fa;
-const MUTED: u32 = 0xaab9c9;
-const ACCENT: u32 = 0x8ce4d5;
-const PANEL: u32 = 0x141f2d;
-const EDGE: u32 = 0x314254;
-const BUTTON: u32 = 0x26374a;
-const SELECTED: u32 = 0x345664;
-const MENU: u32 = 0x1b2939;
-const DANGER: u32 = 0x79414b;
-const DANGER_SELECTED: u32 = 0x995562;
-const WARNING: u32 = 0xffb5a7;
+
+/// Colors of the panel, menus, notifications and toasts.
+pub struct Palette {
+    /// Body text.
+    pub ink: u32,
+    /// Secondary text, outlines of panel symbols, disabled rows.
+    pub muted: u32,
+    /// The active project, sliders, switches and unread markers.
+    pub accent: u32,
+    /// Text and symbols drawn on `accent`.
+    pub on_accent: u32,
+    /// The panel and fields inside menus.
+    pub panel: u32,
+    /// Separators and empty tracks.
+    pub edge: u32,
+    pub button: u32,
+    pub selected: u32,
+    pub menu: u32,
+    pub danger: u32,
+    pub danger_selected: u32,
+    /// Urgent projects, critical notifications and a low battery.
+    pub warning: u32,
+    /// The marker for night light on the clock.
+    pub night_light: u32,
+    /// Around a wallpaper that does not cover the display.
+    pub backdrop: u32,
+}
+
+const DARK: Palette = Palette {
+    ink: 0xf3f6fa,
+    muted: 0xaab9c9,
+    accent: 0x8ce4d5,
+    on_accent: 0x141f2d,
+    panel: 0x141f2d,
+    edge: 0x314254,
+    button: 0x26374a,
+    selected: 0x345664,
+    menu: 0x1b2939,
+    danger: 0x79414b,
+    danger_selected: 0x995562,
+    warning: 0xffb5a7,
+    night_light: 0xf0c27a,
+    backdrop: 0x101927,
+};
+
+const LIGHT: Palette = Palette {
+    ink: 0x1b2633,
+    muted: 0x4c5b6b,
+    accent: 0x17806f,
+    on_accent: 0xffffff,
+    panel: 0xd8dde3,
+    edge: 0xb3bcc7,
+    button: 0xc7ced7,
+    selected: 0xa9cfc8,
+    menu: 0xe1e5ea,
+    danger: 0xe2bfc5,
+    danger_selected: 0xd5a3ac,
+    warning: 0xb43c30,
+    night_light: 0xa86d0e,
+    backdrop: 0x9eaab7,
+};
+
+static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+
+fn palette() -> &'static Palette {
+    if LIGHT_THEME.load(Ordering::Relaxed) {
+        &LIGHT
+    } else {
+        &DARK
+    }
+}
 const ROW: i32 = 34;
 const QUICK_MIN_WIDTH: i32 = 334;
 const TOUCHPAD_PROJECT_STEP: f64 = 24.0;
@@ -1062,7 +1123,7 @@ impl Desktop {
             font,
             screens: HashMap::new(),
             input: HashMap::new(),
-            wallpaper: paint::background(),
+            wallpaper: paint::background(false),
             wallpaper_image: None,
             wallpaper_mode: WallpaperMode::Fill,
             wallpaper_revision: 0,
@@ -1123,8 +1184,16 @@ impl Desktop {
         }
     }
 
-    pub fn set_font(&mut self, face: Option<(&std::path::Path, u32)>) -> Result<(), String> {
-        self.font = paint::load_configured_font(face)?;
+    /// Switches the palette and draws the panel, menus and the built-in wallpaper again.
+    pub fn set_theme(&mut self, theme: Theme) {
+        let light = theme == Theme::Light;
+        LIGHT_THEME.store(light, Ordering::Relaxed);
+        self.wallpaper = paint::background(light);
+        self.wallpaper_revision += 1;
+        self.redraw_all();
+    }
+
+    fn redraw_all(&mut self) {
         for screen in self.screens.values_mut() {
             screen.drawn = None;
         }
@@ -1132,6 +1201,11 @@ impl Desktop {
         for toast in &mut self.toasts {
             toast.drawn = None;
         }
+    }
+
+    pub fn set_font(&mut self, face: Option<(&std::path::Path, u32)>) -> Result<(), String> {
+        self.font = paint::load_configured_font(face)?;
+        self.redraw_all();
         Ok(())
     }
 
@@ -1140,18 +1214,18 @@ impl Desktop {
         (width, height): Point,
     ) -> (paint::Canvas, Option<(f64, f64, f64, f64)>) {
         let Some(image) = &self.wallpaper_image else {
-            return (paint::background(), None);
+            return (paint::background(LIGHT_THEME.load(Ordering::Relaxed)), None);
         };
         let (iw, ih) = (f64::from(image.width), f64::from(image.height));
         let (ow, oh) = (f64::from(width.max(1)), f64::from(height.max(1)));
         match self.wallpaper_mode {
-            WallpaperMode::Stretch => (paint::Canvas::from_rgba(image, 0x101927), None),
+            WallpaperMode::Stretch => (paint::Canvas::from_rgba(image, palette().backdrop), None),
             WallpaperMode::Fill => {
                 // Crop the image to the output's aspect ratio through the viewport source.
                 let scale = (iw / ow).min(ih / oh);
                 let (sw, sh) = (ow * scale, oh * scale);
                 (
-                    paint::Canvas::from_rgba(image, 0x101927),
+                    paint::Canvas::from_rgba(image, palette().backdrop),
                     Some(((iw - sw) / 2.0, (ih - sh) / 2.0, sw, sh)),
                 )
             }
@@ -1166,7 +1240,7 @@ impl Desktop {
                     ((ih * scale) as u32).clamp(1, height.max(1) as u32 * 2),
                 );
                 let resized = image.resize(target.0, target.1);
-                let mut canvas = paint::Canvas::new(width, height, 1, 0x101927);
+                let mut canvas = paint::Canvas::new(width, height, 1, palette().backdrop);
                 canvas.blit(
                     &resized,
                     (
@@ -2178,40 +2252,50 @@ fn draw_toast(font: &paint::Fonts, notification: &Notification) -> paint::Canvas
         + if notification.value.is_some() { 24 } else { 0 }
         + if actions > 0 { 44 } else { 0 }
         + 10;
-    let mut image = paint::Canvas::new(width, height, 2, MENU);
+    let mut image = paint::Canvas::new(width, height, 2, palette().menu);
     let stripe = match notification.urgency {
-        Urgency::Critical => WARNING,
-        _ => ACCENT,
+        Urgency::Critical => palette().warning,
+        _ => palette().accent,
     };
     image.rect((0, 0, 3, height), stripe);
-    image.rect((0, height - 1, width, 1), EDGE);
+    image.rect((0, height - 1, width, 1), palette().edge);
     image.text(
         font,
         &notification.app_name,
         (14, 20, width - 40),
         11.0,
-        MUTED,
+        palette().muted,
     );
-    image.text(font, "×", (width - 24, 24, width - 4), 17.0, MUTED);
+    image.text(
+        font,
+        "×",
+        (width - 24, 24, width - 4),
+        17.0,
+        palette().muted,
+    );
     let mut y = 40;
     for line in &summary {
-        image.text(font, line, (14, y, width - 30), 14.0, INK);
+        image.text(font, line, (14, y, width - 30), 14.0, palette().ink);
         y += 20;
     }
     for line in &body {
-        image.text(font, line, (14, y, width - 14), 13.0, MUTED);
+        image.text(font, line, (14, y, width - 14), 13.0, palette().muted);
         y += 18;
     }
     if let Some(value) = notification.value {
         let track = width - 80;
-        image.rounded((14, y - 6, track, 6), 3, EDGE);
-        image.rounded((14, y - 6, track * i32::from(value) / 100, 6), 3, ACCENT);
+        image.rounded((14, y - 6, track, 6), 3, palette().edge);
+        image.rounded(
+            (14, y - 6, track * i32::from(value) / 100, 6),
+            3,
+            palette().accent,
+        );
         image.text(
             font,
             &format!("{value}%"),
             (track + 24, y + 1, width - 8),
             12.0,
-            INK,
+            palette().ink,
         );
         y += 24;
     }
@@ -2227,13 +2311,13 @@ fn draw_toast(font: &paint::Fonts, notification: &Notification) -> paint::Canvas
                 .find(|(known, _)| known == key)
                 .map(|(_, label)| label.as_str())
                 .unwrap_or_default();
-            image.rounded(rect, 6, BUTTON);
+            image.rounded(rect, 6, palette().button);
             image.text(
                 font,
                 label,
                 (rect.0 + 9, rect.1 + 20, rect.0 + rect.2 - 4),
                 13.0,
-                INK,
+                palette().ink,
             );
         }
     }
@@ -2248,34 +2332,42 @@ fn draw_panel(
     status: &Status,
     tray: &[tray::Item],
 ) -> paint::Canvas {
-    let mut image = paint::Canvas::new(width, PANEL_HEIGHT, 2, PANEL);
-    image.rect((0, 47, width, 1), EDGE);
+    let mut image = paint::Canvas::new(width, PANEL_HEIGHT, 2, palette().panel);
+    image.rect((0, 47, width, 1), palette().edge);
     let mut drew_power = false;
     let mut tasks = state.tasks.iter();
     for ((x, y, w, h), control) in panel_buttons(width, can_exit, state, tray.len()) {
         match control {
             Control::Apps => {
-                image.rounded((x, y, w, h), 7, BUTTON);
+                image.rounded((x, y, w, h), 7, palette().button);
                 for (dx, dy) in [(0, 0), (5, 0), (0, 5), (5, 5)] {
-                    image.rect((x + 10 + dx, y + 12 + dy, 3, 3), ACCENT);
+                    image.rect((x + 10 + dx, y + 12 + dy, 3, 3), palette().accent);
                 }
-                image.text(font, tr("Apps"), (x + 23, 30, x + w), 13.0, INK);
+                image.text(font, tr("Apps"), (x + 23, 30, x + w), 13.0, palette().ink);
             }
             Control::Terminal => {
-                image.rounded((x, y, w, h), 7, BUTTON);
-                image.text(font, ">_", (x + 10, 30, x + w), 15.0, INK);
+                image.rounded((x, y, w, h), 7, palette().button);
+                image.text(font, ">_", (x + 10, 30, x + w), 15.0, palette().ink);
             }
             Control::Project(project) => {
                 let selected = state.active == project;
                 if selected || state.occupied[project] {
-                    image.rounded((x, y, w, h), 7, if selected { ACCENT } else { BUTTON });
+                    image.rounded(
+                        (x, y, w, h),
+                        7,
+                        if selected {
+                            palette().accent
+                        } else {
+                            palette().button
+                        },
+                    );
                 }
                 let color = if selected {
-                    PANEL
+                    palette().on_accent
                 } else if state.occupied[project] {
-                    INK
+                    palette().ink
                 } else {
-                    MUTED
+                    palette().muted
                 };
                 image.text(
                     font,
@@ -2285,7 +2377,7 @@ fn draw_panel(
                     color,
                 );
                 if state.urgent[project] && !selected {
-                    image.rounded((x + w / 2 - 3, y + h - 6, 6, 4), 2, WARNING);
+                    image.rounded((x + w / 2 - 3, y + h - 6, 6, 4), 2, palette().warning);
                 }
             }
             Control::Layout => {
@@ -2293,26 +2385,34 @@ fn draw_panel(
                 match state.layout {
                     LayoutKind::Grid => {
                         for (dx, dy) in [(0, 0), (9, 0), (0, 9), (9, 9)] {
-                            image.rounded((lx + dx, ly + dy, 7, 7), 1, MUTED);
+                            image.rounded((lx + dx, ly + dy, 7, 7), 1, palette().muted);
                         }
                     }
                     LayoutKind::Master => {
-                        image.rounded((lx, ly, 9, 16), 1, MUTED);
-                        image.rounded((lx + 11, ly, 5, 7), 1, MUTED);
-                        image.rounded((lx + 11, ly + 9, 5, 7), 1, MUTED);
+                        image.rounded((lx, ly, 9, 16), 1, palette().muted);
+                        image.rounded((lx + 11, ly, 5, 7), 1, palette().muted);
+                        image.rounded((lx + 11, ly + 9, 5, 7), 1, palette().muted);
                     }
                     LayoutKind::Monocle => {
-                        image.rounded((lx, ly, 16, 16), 2, MUTED);
-                        image.rounded((lx + 3, ly + 3, 10, 10), 1, PANEL);
+                        image.rounded((lx, ly, 16, 16), 2, palette().muted);
+                        image.rounded((lx + 3, ly + 3, 10, 10), 1, palette().panel);
                     }
                 }
             }
             Control::GameMode => {
                 if state.game_mode {
-                    image.rounded((x, y, w, h), 7, ACCENT);
+                    image.rounded((x, y, w, h), 7, palette().accent);
                 }
-                let color = if state.game_mode { PANEL } else { MUTED };
-                let background = if state.game_mode { ACCENT } else { PANEL };
+                let color = if state.game_mode {
+                    palette().on_accent
+                } else {
+                    palette().muted
+                };
+                let background = if state.game_mode {
+                    palette().accent
+                } else {
+                    palette().panel
+                };
                 // A small gamepad: body, two grips, a cross and two buttons.
                 image.rounded((x + 6, y + 12, 18, 11), 5, color);
                 image.rounded((x + 5, y + 16, 6, 9), 3, color);
@@ -2330,33 +2430,41 @@ fn draw_panel(
                 image.rounded(
                     (x, y, w, h),
                     7,
-                    if task.focused { SELECTED } else { BUTTON },
+                    if task.focused {
+                        palette().selected
+                    } else {
+                        palette().button
+                    },
                 );
                 if task.focused {
-                    image.rect((x + 8, y + h - 3, w - 16, 2), ACCENT);
+                    image.rect((x + 8, y + h - 3, w - 16, 2), palette().accent);
                 }
                 image.text(
                     font,
                     &task.label,
                     (x + 9, 29, x + w - 6),
                     13.0,
-                    if task.focused { INK } else { MUTED },
+                    if task.focused {
+                        palette().ink
+                    } else {
+                        palette().muted
+                    },
                 );
             }
             Control::Power if !drew_power && w == 30 => {
                 drew_power = true;
                 let (cx, cy) = (x + 8, y + 10);
-                image.rounded((cx, cy, 14, 14), 7, MUTED);
-                image.rounded((cx + 2, cy + 2, 10, 10), 5, PANEL);
-                image.rect((cx + 5, cy - 2, 4, 7), PANEL);
-                image.rect((cx + 6, cy - 2, 2, 8), MUTED);
+                image.rounded((cx, cy, 14, 14), 7, palette().muted);
+                image.rounded((cx + 2, cy + 2, 10, 10), 5, palette().panel);
+                image.rect((cx + 5, cy - 2, 4, 7), palette().panel);
+                image.rect((cx + 6, cy - 2, 2, 8), palette().muted);
             }
             Control::Settings(_) => {
                 let (cx, cy) = (x + 15, y + 17);
-                image.rounded((cx - 7, cy - 7, 14, 14), 6, MUTED);
-                image.rect((cx - 2, cy - 9, 4, 18), MUTED);
-                image.rect((cx - 9, cy - 2, 18, 4), MUTED);
-                image.rounded((cx - 4, cy - 4, 8, 8), 4, PANEL);
+                image.rounded((cx - 7, cy - 7, 14, 14), 6, palette().muted);
+                image.rect((cx - 2, cy - 9, 4, 18), palette().muted);
+                image.rect((cx - 9, cy - 2, 18, 4), palette().muted);
+                image.rounded((cx - 4, cy - 4, 8, 8), 4, palette().panel);
             }
             Control::Power => {
                 if let Some(battery) = state.battery {
@@ -2364,19 +2472,23 @@ fn draw_panel(
                 }
             }
             Control::Clock => {
-                let color = if state.dnd { MUTED } else { INK };
+                let color = if state.dnd {
+                    palette().muted
+                } else {
+                    palette().ink
+                };
                 image.text(font, &state.clock, (x + 6, 30, x + w - 10), 13.0, color);
                 if state.unread > 0 {
-                    image.rounded((x + w - 8, y + 7, 6, 6), 3, ACCENT);
+                    image.rounded((x + w - 8, y + 7, 6, 6), 3, palette().accent);
                 }
                 if state.night_light {
-                    image.rounded((x + w - 8, y + 21, 6, 6), 3, 0xf0c27a);
+                    image.rounded((x + w - 8, y + 21, 6, 6), 3, palette().night_light);
                 }
             }
             Control::KeyboardLayout => {
                 if let Some(layout) = &state.keyboard_layout {
-                    image.rounded((x, y + 6, w, h - 12), 6, BUTTON);
-                    image.text(font, layout, (x + 7, 29, x + w - 3), 12.0, INK);
+                    image.rounded((x, y + 6, w, h - 12), 6, palette().button);
+                    image.text(font, layout, (x + 7, 29, x + w - 3), 12.0, palette().ink);
                 }
             }
             Control::Tray(index) => {
@@ -2386,14 +2498,14 @@ fn draw_panel(
                 if let Some(icon) = &item.icon {
                     image.blit(icon, (x + 4, y + 8));
                 } else {
-                    image.rounded((x + 4, y + 8, 18, 18), 5, BUTTON);
+                    image.rounded((x + 4, y + 8, 18, 18), 5, palette().button);
                     let initial: String = item.title.chars().take(1).collect();
                     image.text(
                         font,
                         &initial.to_uppercase(),
                         (x + 8, 30, x + 22),
                         12.0,
-                        INK,
+                        palette().ink,
                     );
                 }
             }
@@ -2408,15 +2520,15 @@ fn draw_battery(image: &mut paint::Canvas, font: &paint::Fonts, x: i32, y: i32, 
     let (bx, by) = (x + 4, y + 12);
     let low = battery.percent <= 15 && !battery.charging;
     let color = if low {
-        WARNING
+        palette().warning
     } else if battery.charging {
-        ACCENT
+        palette().accent
     } else {
-        INK
+        palette().ink
     };
-    image.rounded((bx, by, 22, 12), 3, MUTED);
-    image.rounded((bx + 1, by + 1, 20, 10), 2, PANEL);
-    image.rect((bx + 22, by + 4, 2, 4), MUTED);
+    image.rounded((bx, by, 22, 12), 3, palette().muted);
+    image.rounded((bx + 1, by + 1, 20, 10), 2, palette().panel);
+    image.rect((bx + 22, by + 4, 2, 4), palette().muted);
     let fill = 18 * i32::from(battery.percent.min(100)) / 100;
     image.rect((bx + 2, by + 2, fill.max(1), 8), color);
     image.text(
@@ -2441,11 +2553,11 @@ fn draw_indicator(
     match kind {
         Kind::Wifi => {
             let color = if status.wifi_connected {
-                ACCENT
+                palette().accent
             } else if status.wifi == Some(true) {
-                INK
+                palette().ink
             } else {
-                MUTED
+                palette().muted
             };
             image.rounded((left, top + 1, 16, 3), 1, color);
             image.rounded((left + 3, top + 6, 10, 3), 1, color);
@@ -2453,11 +2565,11 @@ fn draw_indicator(
         }
         Kind::Bluetooth => {
             let color = if status.bluetooth_connected {
-                ACCENT
+                palette().accent
             } else if status.bluetooth == Some(true) {
-                INK
+                palette().ink
             } else {
-                MUTED
+                palette().muted
             };
             image.rect((left + 7, top, 2, 16), color);
             for offset in 0..5 {
@@ -2475,7 +2587,11 @@ fn draw_indicator(
                 .map_or((String::from("–"), true), |(value, muted)| {
                     (format!("{value}%"), muted)
                 });
-            let color = if muted { MUTED } else { INK };
+            let color = if muted {
+                palette().muted
+            } else {
+                palette().ink
+            };
             image.rect((left, top + 5, 4, 7), color);
             for offset in 0..5 {
                 image.rect(
@@ -2534,28 +2650,28 @@ fn confirm_text(confirm: Confirm) -> (&'static str, &'static str, &'static str) 
 
 fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Canvas {
     let (width, height) = popup.size;
-    let mut image = paint::Canvas::new(width, height, 2, MENU);
-    image.rect((0, 0, width, 2), ACCENT);
+    let mut image = paint::Canvas::new(width, height, 2, palette().menu);
+    image.rect((0, 0, width, 2), palette().accent);
     if let MenuKind::Confirm(kind) = popup.kind {
         let (title, detail, confirm) = confirm_text(kind);
-        image.text(font, title, (16, 34, width - 16), 19.0, INK);
-        image.text(font, detail, (16, 66, width - 16), 14.0, MUTED);
+        image.text(font, title, (16, 34, width - 16), 19.0, palette().ink);
+        image.text(font, detail, (16, 66, width - 16), 14.0, palette().muted);
         for (rect, control) in popup.controls(sources) {
             let (text, background) = match control {
                 Control::Cancel => (
                     tr("Cancel"),
                     if popup.selected == 0 {
-                        SELECTED
+                        palette().selected
                     } else {
-                        BUTTON
+                        palette().button
                     },
                 ),
                 _ => (
                     confirm,
                     if popup.selected == 1 {
-                        DANGER_SELECTED
+                        palette().danger_selected
                     } else {
-                        DANGER
+                        palette().danger
                     },
                 ),
             };
@@ -2565,7 +2681,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 text,
                 (rect.0 + 9, rect.1 + 22, rect.0 + rect.2 - 4),
                 14.0,
-                INK,
+                palette().ink,
             );
         }
         return image;
@@ -2573,12 +2689,18 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
     let title_end = width - 52;
     match &popup.kind {
         MenuKind::Apps => {
-            image.text(font, tr("Applications"), (14, 31, title_end), 18.0, INK);
-            image.rounded((10, 42, width - 20, 28), 6, PANEL);
+            image.text(
+                font,
+                tr("Applications"),
+                (14, 31, title_end),
+                18.0,
+                palette().ink,
+            );
+            image.rounded((10, 42, width - 20, 28), 6, palette().panel);
             let (text, color) = if popup.query.is_empty() {
-                (tr("Search apps"), MUTED)
+                (tr("Search apps"), palette().muted)
             } else {
-                (popup.query.as_str(), INK)
+                (popup.query.as_str(), palette().ink)
             };
             image.text(font, text, (19, 61, width - 16), 14.0, color);
             if popup.results.is_empty() {
@@ -2587,19 +2709,19 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                     tr("No matching applications"),
                     (17, 105, width - 14),
                     14.0,
-                    MUTED,
+                    palette().muted,
                 );
             }
         }
         MenuKind::Quick(kind) => {
-            image.text(font, kind.title(), (16, 32, title_end), 19.0, INK);
+            image.text(font, kind.title(), (16, 32, title_end), 19.0, palette().ink);
             if let Some(quick) = sources.quick {
                 image.text(
                     font,
                     quick.message(*kind),
                     (16, 58, width - 16),
                     13.0,
-                    MUTED,
+                    palette().muted,
                 );
             }
         }
@@ -2609,7 +2731,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 &format!("{} {}", tr("Project"), project + 1),
                 (16, 32, title_end),
                 19.0,
-                INK,
+                palette().ink,
             );
         }
         MenuKind::Task {
@@ -2622,13 +2744,19 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             } else {
                 &task.label
             };
-            image.text(font, title, (16, 32, title_end), 19.0, INK);
+            image.text(font, title, (16, 32, title_end), 19.0, palette().ink);
         }
         MenuKind::Power => {
-            image.text(font, tr("Power"), (16, 32, title_end), 19.0, INK);
+            image.text(font, tr("Power"), (16, 32, title_end), 19.0, palette().ink);
         }
         MenuKind::Background(_) => {
-            image.text(font, tr("Desktop"), (16, 32, title_end), 19.0, INK);
+            image.text(
+                font,
+                tr("Desktop"),
+                (16, 32, title_end),
+                19.0,
+                palette().ink,
+            );
         }
         MenuKind::Clipboard => {
             image.text(
@@ -2636,14 +2764,14 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 tr("Clipboard history"),
                 (16, 32, title_end),
                 19.0,
-                INK,
+                palette().ink,
             );
             let hint = if sources.clipboard.is_empty() {
                 tr("Copied text appears here")
             } else {
                 tr("Choose an entry to copy it again")
             };
-            image.text(font, hint, (16, 58, width - 16), 13.0, MUTED);
+            image.text(font, hint, (16, 58, width - 16), 13.0, palette().muted);
         }
         MenuKind::Notifications => {
             image.text(
@@ -2651,7 +2779,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 &LocalTime::now().date(),
                 (16, 32, title_end),
                 19.0,
-                INK,
+                palette().ink,
             );
             let count = sources.notifications.history_len();
             let text = if count == 0 {
@@ -2659,7 +2787,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             } else {
                 crate::tr!("{count} notifications", count = count)
             };
-            image.text(font, &text, (16, 58, width - 16), 13.0, MUTED);
+            image.text(font, &text, (16, 58, width - 16), 13.0, palette().muted);
         }
         MenuKind::TrayMenu(_) => {
             let title = if sources.tray_menu.is_some() {
@@ -2667,7 +2795,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             } else {
                 tr("Loading…")
             };
-            image.text(font, title, (16, 32, title_end), 19.0, INK);
+            image.text(font, title, (16, 32, title_end), 19.0, palette().ink);
         }
         MenuKind::Confirm(_) => {}
     }
@@ -2680,7 +2808,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
         let selected = popup.selected == index;
         match row.style {
             RowStyle::Separator => {
-                image.rect((x + 6, y + h / 2, w - 12, 1), EDGE);
+                image.rect((x + 6, y + h / 2, w - 12, 1), palette().edge);
                 continue;
             }
             RowStyle::Slider => {
@@ -2695,40 +2823,56 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                     .unwrap_or(0);
                 let (left, track) = volume_track(width);
                 let filled = track * i32::from(volume.min(100)) / 100;
-                image.rounded((x, y, w, h), 6, if selected { SELECTED } else { BUTTON });
-                image.rounded((left, y + 14, track, 4), 2, EDGE);
-                image.rounded((left, y + 14, filled, 4), 2, ACCENT);
-                image.rounded((left + filled - 5, y + 11, 10, 10), 5, ACCENT);
+                image.rounded(
+                    (x, y, w, h),
+                    6,
+                    if selected {
+                        palette().selected
+                    } else {
+                        palette().button
+                    },
+                );
+                image.rounded((left, y + 14, track, 4), 2, palette().edge);
+                image.rounded((left, y + 14, filled, 4), 2, palette().accent);
+                image.rounded((left + filled - 5, y + 11, 10, 10), 5, palette().accent);
                 image.text(
                     font,
                     &format!("{volume}%"),
                     (left + track + 12, y + 21, x + w - 4),
                     13.0,
-                    INK,
+                    palette().ink,
                 );
                 continue;
             }
             _ => {}
         }
         let background = match (&row.style, selected) {
-            (RowStyle::Danger, true) => DANGER_SELECTED,
-            (RowStyle::Danger, false) => DANGER,
-            (_, true) => SELECTED,
-            _ => BUTTON,
+            (RowStyle::Danger, true) => palette().danger_selected,
+            (RowStyle::Danger, false) => palette().danger,
+            (_, true) => palette().selected,
+            _ => palette().button,
         };
         image.rounded((x, y, w, h), 6, background);
         let color = match row.style {
-            RowStyle::Disabled => MUTED,
-            _ => INK,
+            RowStyle::Disabled => palette().muted,
+            _ => palette().ink,
         };
         let mut text_end = x + w - 6;
         if let RowStyle::Toggle(on) = row.style {
             let (tx, ty) = (x + w - 44, y + 8);
-            image.rounded((tx, ty, 34, 16), 8, if on { ACCENT } else { EDGE });
+            image.rounded(
+                (tx, ty, 34, 16),
+                8,
+                if on { palette().accent } else { palette().edge },
+            );
             image.rounded(
                 (if on { tx + 19 } else { tx + 3 }, ty + 3, 10, 10),
                 5,
-                if on { PANEL } else { MUTED },
+                if on {
+                    palette().on_accent
+                } else {
+                    palette().muted
+                },
             );
             text_end = tx - 8;
         }
@@ -2740,7 +2884,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 detail,
                 (x + w - detail_width - 10, y + 20, x + w),
                 11.0,
-                MUTED,
+                palette().muted,
             );
             text_end = x + w - detail_width - 16;
         }
@@ -2748,7 +2892,7 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
         if let Some(name) = &row.icon {
             match sources.icons.get(name).and_then(Option::as_ref) {
                 Some(icon) => image.blit(icon, (x + 7, y + 5)),
-                None => image.rounded((x + 7, y + 5, 22, 22), 5, EDGE),
+                None => image.rounded((x + 7, y + 5, 22, 22), 5, palette().edge),
             }
             text_x = x + 37;
         }
@@ -2761,7 +2905,13 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             color,
         );
         if let Some(detail) = row.detail.as_ref().filter(|_| web_app) {
-            image.text(font, detail, (text_x, y + 28, text_end), 11.0, MUTED);
+            image.text(
+                font,
+                detail,
+                (text_x, y + 28, text_end),
+                11.0,
+                palette().muted,
+            );
         }
     }
     for ((x, y, w, h), control) in popup.controls(sources) {
@@ -2771,8 +2921,8 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             Control::Next => tr("Next"),
             _ => continue,
         };
-        image.rounded((x, y, w, h), 6, BUTTON);
-        image.text(font, text, (x + 9, y + 20, x + w - 4), 14.0, INK);
+        image.rounded((x, y, w, h), 6, palette().button);
+        image.text(font, text, (x + 9, y + 20, x + w - 4), 14.0, palette().ink);
     }
     image
 }
@@ -3262,6 +3412,13 @@ mod previews {
             return;
         };
         std::fs::create_dir_all(&dir).unwrap();
+        if std::env::var_os("KAWARAWM_PREVIEW_THEME").is_some_and(|theme| theme == "light") {
+            LIGHT_THEME.store(true, Ordering::Relaxed);
+        }
+        save(
+            &paint::background(LIGHT_THEME.load(Ordering::Relaxed)),
+            &dir.join("wallpaper.png"),
+        );
         let font = paint::load_font().unwrap();
         let mut state = PanelState {
             active: 1,

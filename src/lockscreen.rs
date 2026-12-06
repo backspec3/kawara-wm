@@ -36,7 +36,7 @@ pub fn path() -> Option<PathBuf> {
 pub fn render(wallpaper: Option<&Rgba>) -> Rgba {
     let (source, keep) = match wallpaper {
         Some(image) => (flatten(image), KEEP),
-        None => (from_canvas(&paint::background()), 1.0),
+        None => (from_canvas(&paint::background(false)), 1.0),
     };
     let height = (u64::from(WIDTH) * u64::from(source.height) / u64::from(source.width.max(1)))
         .clamp(1, u64::from(WIDTH) * 4) as u32;

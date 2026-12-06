@@ -68,6 +68,7 @@ impl Default for General {
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Appearance {
+    pub theme: Theme,
     pub font: Option<PathBuf>,
     pub font_index: u32,
     pub wallpaper: Option<PathBuf>,
@@ -81,6 +82,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            theme: Theme::Dark,
             font: None,
             font_index: 0,
             wallpaper: None,
@@ -91,6 +93,15 @@ impl Default for Appearance {
             cursor_size: 24,
         }
     }
+}
+
+/// Colors of the panel, menus and notifications.
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
 }
 
 #[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]

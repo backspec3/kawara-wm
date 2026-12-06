@@ -672,6 +672,18 @@ msgid "System default"
 msgstr ""
 
 #: data/settings.py
+msgid "Dark"
+msgstr ""
+
+#: data/settings.py
+msgid "Light"
+msgstr ""
+
+#: data/settings.py
+msgid "Panel and menu colors"
+msgstr ""
+
+#: data/settings.py
 msgid "Built-in wallpaper"
 msgstr ""
 
