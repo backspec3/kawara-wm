@@ -464,10 +464,6 @@ msgid "Restore closed projects by right-clicking their numbers."
 msgstr ""
 
 #: src/main.rs
-msgid "Install swaylock to lock the screen"
-msgstr ""
-
-#: src/main.rs
 msgid "This River cannot end the session"
 msgstr ""
 
@@ -521,6 +517,10 @@ msgstr ""
 
 #: src/main.rs data/settings.py
 msgid "Display configuration needs wlr-randr"
+msgstr ""
+
+#: src/power.rs
+msgid "Install hyprlock to lock the screen"
 msgstr ""
 
 #: src/quick.rs

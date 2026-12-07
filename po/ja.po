@@ -464,10 +464,6 @@ msgid "Restore closed projects by right-clicking their numbers."
 msgstr "閉じたプロジェクトは番号の右クリックから復元できます。"
 
 #: src/main.rs
-msgid "Install swaylock to lock the screen"
-msgstr "画面をロックするには swaylock をインストールしてください"
-
-#: src/main.rs
 msgid "This River cannot end the session"
 msgstr "この River はセッションを終了できません"
 
@@ -522,6 +518,10 @@ msgstr "設定画面には Python、PyGObject、GTK 4 が必要です"
 #: src/main.rs data/settings.py
 msgid "Display configuration needs wlr-randr"
 msgstr "ディスプレイ設定には wlr-randr が必要です"
+
+#: src/power.rs
+msgid "Install hyprlock to lock the screen"
+msgstr "画面をロックするには hyprlock をインストールしてください"
 
 #: src/quick.rs
 msgid "Applying…"

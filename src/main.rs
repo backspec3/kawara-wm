@@ -2111,21 +2111,11 @@ impl Wm {
             return;
         }
         self.desktop.close_menu();
-        let desktop = &mut self.desktop;
-        match power::lock_command(self.config.commands.lock.as_deref(), || {
-            desktop.lock_background()
+        match power::lock(self.config.commands.lock.as_deref(), || {
+            self.desktop.lock_background()
         }) {
-            Some(command) => {
-                log!("locking the screen with {command}");
-                self.lock_started = Some(Instant::now());
-                if let Err(error) = apps::spawn_shell(&command) {
-                    self.lock_started = None;
-                    self.desktop.error(error);
-                }
-            }
-            None => self.desktop.error(io::Error::other(locale::tr(
-                "Install swaylock to lock the screen",
-            ))),
+            Ok(()) => self.lock_started = Some(Instant::now()),
+            Err(error) => self.desktop.error(error),
         }
     }
 

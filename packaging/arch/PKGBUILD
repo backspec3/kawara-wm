@@ -28,7 +28,7 @@ optdepends=(
     'noto-fonts: panel and menu font'
     'noto-fonts-cjk: Japanese text'
     'wdisplays: display settings'
-    'swaylock: screen lock'
+    'hyprlock: screen lock'
     'grim: screenshots'
     'slurp: screenshots of a selected area'
     'polkit-gnome: administrator password prompts'

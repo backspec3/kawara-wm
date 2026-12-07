@@ -54,7 +54,7 @@ sudo ./scripts/install /usr/local
 ログアウトして、ログイン画面で「KawaraWM」を選びます。画面ロック、スクリーンショット、画面共有、管理者パスワードの確認も使う場合は、次も入れます。
 
 ```sh
-sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
+sudo pacman -S --needed hyprlock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
 ```
 
 更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
@@ -85,8 +85,10 @@ sudo ./scripts/install /usr/local
 任意のツールは次のパッケージで入れます。
 
 ```sh
-sudo apt install swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
+sudo apt install grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
 ```
+
+画面ロックを使う場合は、Ubuntu 26.04 LTS 以降で `sudo apt install hyprlock` を実行してください。 [Ubuntu のパッケージ情報](https://packages.ubuntu.com/resolute/hyprlock)
 
 更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
 
@@ -136,7 +138,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 
 | 機能 | ツール |
 | --- | --- |
-| 画面ロック | `swaylock`（`waylock`・`gtklock` も可） |
+| 画面ロック | `hyprlock`（未インストールの場合は `waylock`、`gtklock` の順に検索） |
 | ファイルの管理（Super＋E） | ファイルマネージャー（Nautilus・Dolphin・Thunar・Nemo・PCManFM-Qt など）。既定のアプリ（`mimeapps.list` の `inode/directory`）を使い、未設定ならインストール済みのものを探します |
 | スクリーンショット | `grim`、範囲選択は `slurp` |
 | アプリの画面共有・スクリーンショット | `xdg-desktop-portal-wlr` と `xdg-desktop-portal-gtk` |
@@ -220,6 +222,8 @@ KawaraWM は通知サーバー（`org.freedesktop.Notifications`）として動�
 通知センターで「通知を表示しない」をオンにすると、緊急以外の通知は履歴にだけ残ります。
 
 ## 画面ロックと電源
+
+既定のロック画面は hyprlock で表示します。KawaraWM が壁紙をぼかして暗くし、hyprlock 用の設定を自動生成します。自分の hyprlock 設定を使う場合は、KawaraWM の設定ファイルで `[commands]` の `lock = "hyprlock"` を指定します。以前のロックコマンドを明示的に設定していた場合は、その行を削除すると新しい既定の設定に切り替わります。 [hyprlock の設定リファレンス](https://wiki.hypr.land/hypr-ecosystem/user/hyprlock/)
 
 - 一定時間操作がないと画面をロックし、さらに時間がたつと画面を消します。全画面表示の窓がある間と、アプリが `org.freedesktop.ScreenSaver` で抑止している間は行いません。
 - サスペンドの前に画面をロックします（logind を使います）。`loginctl lock-session` でもロックできます。

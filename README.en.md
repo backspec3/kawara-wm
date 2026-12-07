@@ -54,7 +54,7 @@ sudo ./scripts/install /usr/local
 Log out and choose "KawaraWM" on the login screen. For screen locking, screenshots, screen sharing and admin password prompts, also install:
 
 ```sh
-sudo pacman -S --needed swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
+sudo pacman -S --needed hyprlock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk polkit-gnome
 ```
 
 To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
@@ -85,8 +85,10 @@ sudo ./scripts/install /usr/local
 Install the optional tools with:
 
 ```sh
-sudo apt install swaylock grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
+sudo apt install grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policykit-1-gnome
 ```
+
+For screen locking on Ubuntu 26.04 LTS and later, run `sudo apt install hyprlock`. [Ubuntu package details](https://packages.ubuntu.com/resolute/hyprlock)
 
 To update, run `git pull`, then `cargo build --release --locked` and `sudo ./scripts/install /usr/local` again.
 
@@ -136,7 +138,7 @@ Install these only for the features you want. When one is missing, KawaraWM says
 
 | Feature | Tool |
 | --- | --- |
-| Screen lock | `swaylock` (`waylock` or `gtklock` also work) |
+| Screen lock | `hyprlock` (falls back to `waylock`, then `gtklock`, if unavailable) |
 | Managing files (Super+E) | A file manager such as Nautilus, Dolphin, Thunar, Nemo or PCManFM-Qt. KawaraWM uses your default app for folders (`inode/directory` in `mimeapps.list`) and otherwise looks for an installed one |
 | Screenshots | `grim`, plus `slurp` to select an area |
 | Screen sharing and screenshots in apps | `xdg-desktop-portal-wlr` and `xdg-desktop-portal-gtk` |
@@ -220,6 +222,8 @@ KawaraWM is the notification server (`org.freedesktop.Notifications`) and shows 
 With **Do not disturb** on in the notification center, only critical notifications are shown; the rest go straight to the history.
 
 ## Screen lock and power
+
+KawaraWM uses hyprlock by default and generates its configuration with a blurred, dimmed copy of the wallpaper. To use your own hyprlock configuration, set `lock = "hyprlock"` under `[commands]` in the KawaraWM configuration. If you set a lock command previously, remove that line to use the new default. [hyprlock configuration reference](https://wiki.hypr.land/hypr-ecosystem/user/hyprlock/)
 
 - After a period without input the screen locks, and after a further period it turns off. Neither happens while a window is full screen or while an app inhibits it through `org.freedesktop.ScreenSaver`.
 - The screen locks before suspend (through logind). `loginctl lock-session` also locks it.

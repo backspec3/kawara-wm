@@ -1,8 +1,9 @@
 //! Battery and backlight state from sysfs, and helper programs for locking.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    process::Command,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,39 +122,39 @@ pub fn backlight(preferred: Option<&str>) -> Option<Backlight> {
     found.into_iter().next().map(|(_, backlight)| backlight)
 }
 
-/// The command used to lock the screen. `background` is asked for a picture only
-/// when the built-in swaylock command is used.
-pub fn lock_command(
+/// Starts the configured command or an installed locker. Only hyprlock needs the wallpaper.
+pub fn lock(
     configured: Option<&str>,
     background: impl FnOnce() -> Option<PathBuf>,
-) -> Option<String> {
+) -> io::Result<()> {
     if let Some(command) = configured.filter(|command| !command.trim().is_empty()) {
-        return Some(command.to_owned());
+        crate::log!("locking the screen with {command}");
+        return crate::apps::spawn_shell(command);
     }
-    let program = ["swaylock", "waylock", "gtklock"]
+    let program = ["hyprlock", "waylock", "gtklock"]
         .into_iter()
-        .find(|program| crate::apps::executable(program.as_ref()))?;
-    Some(match program {
-        "swaylock" => swaylock_command(background().as_deref()),
-        "waylock" => "waylock -init-color 0x101927".into(),
-        _ => "gtklock".into(),
-    })
-}
-
-/// Keeps the ring visible while idle so the locked screen is recognisable, and shows
-/// failed attempts, the keyboard layout and Caps Lock to help with typing the password.
-fn swaylock_command(background: Option<&Path>) -> String {
-    let mut command = String::from("swaylock -c 101927");
-    if let Some(path) = background {
-        command.push_str(" -s fill -i ");
-        command.push_str(&shell_quote(&path.to_string_lossy()));
+        .find(|program| crate::apps::executable(program.as_ref()))
+        .ok_or_else(|| {
+            io::Error::other(crate::locale::tr("Install hyprlock to lock the screen"))
+        })?;
+    crate::log!("locking the screen with {program}");
+    let mut command = Command::new(program);
+    match program {
+        "hyprlock" => {
+            let background = background();
+            let config = crate::lockscreen::hyprlock_config(background.is_some())?;
+            command.arg("--config").arg(config);
+            if let Some(dir) = background.as_deref().and_then(Path::parent) {
+                command.current_dir(dir);
+            }
+        }
+        "waylock" => {
+            command.args(["-init-color", "0x101927"]);
+        }
+        _ => {}
     }
-    command.push_str(" --indicator-idle-visible -F -k -l -e");
-    command
-}
-
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
+    crate::apps::reap_child(command.spawn()?);
+    Ok(())
 }
 
 /// Known polkit authentication agents, in order of preference.
@@ -231,20 +232,8 @@ mod tests {
     }
 
     #[test]
-    fn swaylock_shows_the_background_and_indicator() {
-        assert_eq!(
-            swaylock_command(Some(Path::new("/home/a b/it's/lock.png"))),
-            "swaylock -c 101927 -s fill -i '/home/a b/it'\\''s/lock.png' \
-             --indicator-idle-visible -F -k -l -e"
-        );
-        assert_eq!(
-            swaylock_command(None),
-            "swaylock -c 101927 --indicator-idle-visible -F -k -l -e"
-        );
-        assert_eq!(
-            lock_command(Some("gtklock -d"), || panic!("not needed")).as_deref(),
-            Some("gtklock -d")
-        );
+    fn configured_locker_does_not_need_the_background() {
+        lock(Some("true"), || panic!("not needed")).unwrap();
     }
 
     #[test]

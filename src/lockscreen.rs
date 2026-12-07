@@ -32,6 +32,54 @@ pub fn path() -> Option<PathBuf> {
         .map(|cache| cache.join("kawarawm").join("lock.png"))
 }
 
+/// Writes the built-in hyprlock config. The locker runs in the wallpaper cache directory
+/// when an image is available, so the config never has to interpolate a filesystem path.
+pub fn hyprlock_config(has_background: bool) -> io::Result<PathBuf> {
+    let dir = env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|dir| dir.join("kawarawm"))
+        .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is not set to an absolute path"))?;
+    fs::create_dir_all(&dir)?;
+    let (name, image) = if has_background {
+        ("hyprlock.conf", "lock.png")
+    } else {
+        ("hyprlock-solid.conf", "")
+    };
+    let config = format!(
+        "general {{
+    immediate_render = true
+    ignore_empty_input = true
+}}
+
+background {{
+    path = {image}
+    color = rgb(101927)
+}}
+
+input-field {{
+    size = 240, 48
+    fade_on_empty = false
+    capslock_color = rgb(e8ad55)
+}}
+
+label {{
+    text = $LAYOUT
+    color = rgb(e8edf4)
+    font_size = 13
+    position = 0, -48
+    halign = center
+    valign = center
+}}
+"
+    );
+    let path = dir.join(name);
+    let temporary = path.with_extension(format!("conf.{}.tmp", std::process::id()));
+    fs::write(&temporary, config)?;
+    fs::rename(temporary, &path)?;
+    Ok(path)
+}
+
 /// Blurs and dims `wallpaper`, or blurs the built-in background, which is dark already.
 pub fn render(wallpaper: Option<&Rgba>) -> Rgba {
     let (source, keep) = match wallpaper {

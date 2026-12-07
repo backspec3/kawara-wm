@@ -71,7 +71,7 @@
 # restore_on_login = false # open the previous session's windows again at login
 
 [commands]
-# lock = "swaylock -c 101927"
+# lock = "hyprlock"         # use your own hyprlock config instead of the built-in one
 # polkit_agent = "auto"    # auto / none / a command
 # display_settings = "wdisplays"
 # screenshot_dir = "~/Pictures/Screenshots"
