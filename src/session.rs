@@ -111,10 +111,10 @@ impl Autosave {
     }
 }
 
-pub struct Pending {
-    pub slot: usize,
-    pub first_order: u64,
-    pub deadline: Instant,
+#[derive(Clone, Copy)]
+pub struct RestoreProgress {
+    pub first_arrival: u64,
+    pub launch_after: Option<Instant>,
 }
 
 pub struct Restore {
@@ -123,7 +123,8 @@ pub struct Restore {
     pub session: Session,
     pub apps: Vec<App>,
     pub remaining: VecDeque<usize>,
-    pub pending: Option<Pending>,
+    pub pending_until: Option<Instant>,
+    pub progress: RestoreProgress,
     pub skipped: usize,
 }
 

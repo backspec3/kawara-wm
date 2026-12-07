@@ -34,7 +34,7 @@ mod watch;
 use config::{Chord, Config};
 use desktop::{Control, Desktop, PanelState, Task, Wallpaper, PANEL_HEIGHT};
 use events::{Event, Events, OsdKind};
-use session::{Autosave, Pending, Placement, Restore, Session};
+use session::{Autosave, Placement, Restore, RestoreProgress, Session};
 use tiling::{tiles, LayoutKind, Tile};
 use transition::{step_project, Direction, Frame, Transition};
 
@@ -130,6 +130,8 @@ struct Window {
     app_id: Option<String>,
     title: String,
     identifier: Option<String>,
+    /// The creation sequence stays fixed when the window is reordered or moved.
+    arrival: u64,
     order: u64,
     slot: Option<usize>,
     dimensions: Point,
@@ -396,12 +398,15 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(30);
 const AUTOSAVE_HOLD: Duration = Duration::from_secs(120);
 /// Waits for displays, seats and autostarted windows before opening the previous session.
 const LOGIN_RESTORE_DELAY: Duration = Duration::from_secs(2);
+/// Give an app time to map more of its own session windows before launching it again.
+const RESTORE_WINDOW_SETTLE: Duration = Duration::from_secs(1);
 
 /// The previous session's projects, restored one after another at login.
 struct LoginRestore {
     start: Instant,
     projects: VecDeque<(usize, Session)>,
     active_project: usize,
+    progress: Option<RestoreProgress>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -973,6 +978,7 @@ impl Wm {
         };
         if let Some((project, saved)) = login.projects.pop_front() {
             self.begin_restore(&seat, project, saved);
+            self.advance_restore();
             return;
         }
         let active = login.active_project;
@@ -983,10 +989,10 @@ impl Wm {
 
     fn project_session(&mut self, seat: &ObjectId, project: usize, action: SessionAction) {
         self.desktop.close_menu();
-        if self
-            .restore
-            .as_ref()
-            .is_some_and(|restore| restore.project == project || action == SessionAction::Restore)
+        if (action == SessionAction::Restore && self.login_restore.is_some())
+            || self.restore.as_ref().is_some_and(|restore| {
+                restore.project == project || action == SessionAction::Restore
+            })
         {
             self.desktop
                 .notice(locale::tr("Session restore is already running").into());
@@ -1076,7 +1082,15 @@ impl Wm {
             session: saved,
             apps,
             remaining,
-            pending: None,
+            pending_until: None,
+            progress: self
+                .login_restore
+                .as_ref()
+                .and_then(|login| login.progress)
+                .unwrap_or(RestoreProgress {
+                    first_arrival: self.next_window_order,
+                    launch_after: None,
+                }),
             skipped: 0,
         });
         self.desktop.notice(crate::tr!(
@@ -1153,13 +1167,14 @@ impl Wm {
         let Some(mut restore) = self.restore.take() else {
             return;
         };
-        if let Some(pending) = restore.pending.as_ref() {
-            let placement = &restore.session.windows[pending.slot];
+        while let Some(&slot) = restore.remaining.front() {
+            let placement = &restore.session.windows[slot];
+            // One launch can produce windows for several saved placements, including later projects.
             let candidate = self
                 .windows
                 .iter()
                 .filter(|(id, window)| {
-                    window.order >= pending.first_order
+                    window.arrival >= restore.progress.first_arrival
                         && window.slot.is_none()
                         && self.family_root((*id).clone()) == **id
                         && apps::matches_placement(
@@ -1168,45 +1183,55 @@ impl Wm {
                             window.app_id.as_deref(),
                         )
                 })
-                .min_by_key(|(_, window)| window.order)
+                .min_by_key(|(_, window)| window.arrival)
                 .map(|(id, _)| id.clone());
             if let Some(id) = candidate {
                 self.apply_placement(
                     &id,
                     &restore.seat,
                     restore.project,
-                    pending.slot,
+                    slot,
                     placement,
-                    restore.session.focused == Some(pending.slot),
+                    restore.session.focused == Some(slot),
                 );
-            } else if Instant::now() < pending.deadline {
+                if restore.pending_until.take().is_some() || restore.progress.launch_after.is_some()
+                {
+                    restore.progress.launch_after = Some(Instant::now() + RESTORE_WINDOW_SETTLE);
+                }
+                restore.remaining.pop_front();
+                continue;
+            }
+
+            let now = Instant::now();
+            if restore
+                .pending_until
+                .or(restore.progress.launch_after)
+                .is_some_and(|deadline| now < deadline)
+            {
                 self.restore = Some(restore);
                 return;
-            } else {
+            }
+            if restore.pending_until.take().is_some() {
                 restore.skipped += 1;
+                restore.remaining.pop_front();
                 log!(
                     "project {}: no window appeared for {:?}",
                     restore.project + 1,
                     placement.app_id
                 );
+                continue;
             }
-            restore.pending = None;
-        }
-        while let Some(slot) = restore.remaining.pop_front() {
-            let placement = &restore.session.windows[slot];
-            let first_order = self.next_window_order;
+
+            restore.progress.launch_after = None;
             match apps::launch_session_app(&restore.apps, placement) {
                 Ok(()) => {
-                    restore.pending = Some(Pending {
-                        slot,
-                        first_order,
-                        deadline: Instant::now() + Duration::from_secs(12),
-                    });
+                    restore.pending_until = Some(Instant::now() + Duration::from_secs(12));
                     self.restore = Some(restore);
                     return;
                 }
                 Err(error) => {
                     restore.skipped += 1;
+                    restore.remaining.pop_front();
                     log!(
                         "project {}: {:?}: {error}",
                         restore.project + 1,
@@ -1214,6 +1239,9 @@ impl Wm {
                     );
                 }
             }
+        }
+        if let Some(login) = self.login_restore.as_mut() {
+            login.progress = Some(restore.progress);
         }
         let count = restore.session.windows.len() - restore.skipped;
         let project = restore.project + 1;
@@ -1241,14 +1269,16 @@ impl Wm {
             self.next_frame,
             self.restore
                 .as_ref()
-                .and_then(|restore| restore.pending.as_ref())
-                .map(|pending| pending.deadline),
+                .and_then(|restore| restore.pending_until.or(restore.progress.launch_after)),
             Some(self.clock_deadline),
             Some(self.battery_deadline),
             self.desktop.notifications.next_deadline(),
             self.sleep_release,
             match &self.login_restore {
-                Some(login) => Some(login.start),
+                Some(login) if self.restore.is_none() && !self.seats.is_empty() => {
+                    Some(login.start)
+                }
+                Some(_) => None,
                 None => self.autosave_deadline,
             },
         ]
@@ -3574,6 +3604,7 @@ impl Dispatch<RiverWindowManagerV1, ()> for Wm {
                         app_id: None,
                         title: String::new(),
                         identifier: None,
+                        arrival: wm.next_window_order,
                         order: wm.next_window_order,
                         slot: None,
                         dimensions: (0, 0),
@@ -4146,6 +4177,7 @@ fn login_restore() -> Option<LoginRestore> {
         start: Instant::now() + LOGIN_RESTORE_DELAY,
         projects,
         active_project: autosave.active_project.min(PROJECT_COUNT - 1),
+        progress: None,
     })
 }
 
