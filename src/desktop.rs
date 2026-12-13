@@ -17,8 +17,9 @@ use std::{
     collections::{HashMap, HashSet},
     error::Error,
     fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     os::fd::{AsFd, OwnedFd},
+    os::unix::fs::FileExt,
     path::PathBuf,
     ptr::NonNull,
     sync::atomic::{AtomicBool, Ordering},
@@ -407,11 +408,9 @@ impl KeyboardState {
         if size > 4 * 1024 * 1024 {
             return None;
         }
-        let mut keymap = Vec::with_capacity(size as usize);
-        File::from(fd)
-            .take(u64::from(size))
-            .read_to_end(&mut keymap)
-            .ok()?;
+        // The compositor can pass a keymap fd whose shared offset is already at EOF.
+        let mut keymap = vec![0; size as usize];
+        File::from(fd).read_exact_at(&mut keymap, 0).ok()?;
         let text = std::ffi::CStr::from_bytes_with_nul(&keymap).ok()?;
         let library = xkb::xkbcommon_option()?;
         // libxkbcommon owns the context, keymap and state through independent references.
@@ -3299,6 +3298,27 @@ wayland_client::delegate_noop!(Wm: ignore wp_cursor_shape_device_v1::WpCursorSha
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_reads_keymap_from_start_even_when_fd_is_at_end() {
+        if xkb::xkbcommon_option().is_none() {
+            return;
+        }
+        let keymap = c"xkb_keymap {
+            xkb_keycodes { minimum = 8; maximum = 255; <AC01> = 38; };
+            xkb_types { type \"ONE_LEVEL\" { modifiers = None; }; };
+            xkb_compatibility {};
+            xkb_symbols { key <AC01> { [ a ] }; };
+        };"
+        .to_bytes_with_nul();
+        let fd = rustix::fs::memfd_create("kawarawm-test-keymap", rustix::fs::MemfdFlags::CLOEXEC)
+            .unwrap();
+        let mut file = File::from(fd);
+        file.write_all(keymap).unwrap();
+
+        let keyboard = KeyboardState::read(file.into(), keymap.len() as u32).unwrap();
+        assert_eq!(keyboard.key(30), (keysyms::a, Some('a')));
+    }
 
     #[test]
     fn wheel_distance_and_detents_in_the_same_frame_count_once() {
