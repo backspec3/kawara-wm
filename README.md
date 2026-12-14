@@ -190,6 +190,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | 再生・次・前・停止キー | 再生中のメディアプレーヤーを操作する |
 | Super＋Alt＋N | 夜間モードを切り替える |
 | パネルのゲームパッドのアイコン、または Super＋Alt＋G | ゲームモードを始める（確認あり）／終える |
+| パネルの Android アイコン | 左クリックで専用プロジェクトと元のプロジェクトを切り替える。右クリックから **ウィンドウで開く** を選べる |
 | Super＋Alt＋Space、またはパネルの配列表示 | キー配列を切り替える（2 つ以上設定した場合） |
 | Super＋Alt＋R | 設定ファイルを再読み込みする |
 
@@ -219,7 +220,12 @@ Steam のゲームの窓（`steam_app_*`）は、ゲームモードでなくて�
 
 **設定 → Android** で **Waydroid をインストールして Android モードを追加** を押すと、管理者認証を経て Waydroid 本体と Android イメージを導入します。CachyOS・Arch 系、通常版 Fedora、設定済みのリポジトリから Waydroid を取得できる Debian・Ubuntu 系に対応しています。セットアップ済みなら **既存の Waydroid を使う** を選べます。Bazzite では設定画面のリンクからホスト側のセットアップ手順を確認できます。
 
-追加すると、パネルのゲームパッドの右隣に Android アイコンが表示されます。アイコンを押すと Android のホームを開き、もう一度押すと元のプロジェクトに戻ります。Android の表示先は既定でプロジェクト 8 です。Linux のアプリと Android セッションは開いたままです。通知センターからも切り替えられます。**設定 → Android** では APK のインストール、Android の停止、KawaraWM 連携の無効化ができます。ショートカットを使うには `[bindings]` に `"Super+Alt+A" = "android-mode"` などを追加します。
+追加すると、パネルのゲームパッドの右隣に Android アイコンが表示されます。
+
+- **左クリック**で、専用プロジェクト（既定は 8）に Android のホーム画面を表示します。もう一度左クリックすると元のプロジェクトに戻ります。ウィンドウ表示から切り替えた場合は、Android の窓も元のプロジェクトに戻ります。
+- **右クリック → ウィンドウで開く**で、Android のホーム画面を Linux アプリと同じプロジェクトに並べます。専用表示中に選ぶと、元のプロジェクトへ Android の窓を移します。**設定 → Android → ウィンドウで開く**からも同じ操作ができます。
+
+表示を切り替えても、Linux アプリと Android セッションは開いたままです。専用表示は通知センターからも切り替えられます。キーを割り当てるには `[bindings]` に `"Super+Alt+A" = "android-mode"` などを追加します。**設定 → Android** から Android の停止や KawaraWM 連携の無効化もできます。
 
 アプリは Android 側の **Play ストア**、または Android 起動中に **設定 → Android → APK をインストール…** から追加できます。初回導入では **Google Play ストアを含める** を選べます。既存の標準イメージを切り替える場合は、Android を停止し、**Google Play 付きイメージに切り替え…** から Waydroid を開き、**Android with Google Apps** を選びます。Play Protect の認証を求められた場合は、設定画面から公式手順を開けます。 [Waydroid の Play Protect 認証手順](https://docs.waydro.id/faq/google-play-certification)
 

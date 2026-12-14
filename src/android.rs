@@ -79,6 +79,7 @@ pub enum Request {
     },
     ChangeImage,
     Open,
+    OpenWindowed,
     Disable,
     Stop,
     InstallApk {
@@ -101,6 +102,25 @@ pub enum MenuMode {
     Available,
     Opening,
     Active,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    Dedicated,
+    Windowed,
+}
+
+#[derive(Clone, Copy, Default)]
+struct WindowedPlacement {
+    slot: Option<usize>,
+    floating: bool,
+    maximized: bool,
+}
+
+pub(super) struct DedicatedView {
+    window: ObjectId,
+    origin: usize,
+    windowed: Option<WindowedPlacement>,
 }
 
 impl Operation {
@@ -601,7 +621,7 @@ impl Wm {
     pub(super) fn persisted_project(&self) -> usize {
         self.android_active
             .as_ref()
-            .map_or(self.active_project, |(_, origin)| *origin)
+            .map_or(self.active_project, |active| active.origin)
     }
 
     pub(super) fn update_android_ui(&mut self) {
@@ -623,6 +643,7 @@ impl Wm {
             let _ = sender.send(serde_json::json!({"android": {
                 "enabled": self.config.android_mode.enabled,
                 "active": self.android_active.is_some(),
+                "windowed_supported": true,
                 "project": self.config.android_mode.project,
                 "status": self.android_status,
                 "progress": self.android_progress.or_else(|| self.android_opening.as_ref().map(|_| Operation::Open.label())),
@@ -648,38 +669,101 @@ impl Wm {
         self.desktop.close_menu();
         if self.android_active.is_some() {
             self.leave_android();
-        } else if self.game_mode {
-            self.desktop
-                .notice(locale::tr("End game mode before opening Android mode.").into());
-        } else if self.android_busy.is_none() && self.android_opening.is_none() {
-            let attempt = Instant::now();
-            let available = self.android_window().is_some();
-            self.android_opening = Some(AndroidOpening {
-                attempt,
-                origin: Some(self.active_project),
-                seat: seat.clone(),
-                deadline: available.then(|| attempt + Duration::from_secs(90)),
-            });
-            if available {
-                self.android_error = None;
-                self.update_android_ui();
-            } else {
-                self.start_android_work(Operation::Open, Some(attempt), None);
+        } else {
+            self.open_android(seat, View::Dedicated, self.config.android_mode.project - 1);
+        }
+    }
+
+    pub(super) fn open_android_windowed(&mut self, seat: &ObjectId) {
+        self.desktop.close_menu();
+        if self.android_active.is_none() && !self.game_mode {
+            if let Some(id) = self
+                .android_windowed
+                .clone()
+                .filter(|id| self.is_visible(id))
+            {
+                self.raise(&id);
+                self.focus(seat, Some(id));
+                return;
             }
         }
+        self.open_android(seat, View::Windowed, self.persisted_project());
+    }
+
+    fn open_android(&mut self, seat: &ObjectId, view: View, project: usize) {
+        if self.game_mode {
+            self.desktop
+                .notice(locale::tr("End game mode before opening Android mode.").into());
+            return;
+        }
+        let available = self.android_window().is_some();
+        if self.android_opening.is_some()
+            || self
+                .android_busy
+                .is_some_and(|operation| !available || operation != Operation::Refresh)
+        {
+            return;
+        }
+        let attempt = Instant::now();
+        self.android_opening = Some(AndroidOpening {
+            attempt,
+            origin: Some(self.active_project),
+            project,
+            view,
+            seat: seat.clone(),
+            deadline: available.then(|| attempt + Duration::from_secs(90)),
+        });
+        if available {
+            self.android_error = None;
+            self.update_android_ui();
+        } else {
+            self.start_android_work(Operation::Open, Some(attempt), None);
+        }
+    }
+
+    fn place_android(
+        &mut self,
+        id: &ObjectId,
+        project: usize,
+        windowed: Option<WindowedPlacement>,
+    ) {
+        self.android_parked = None;
+        self.send_window_to_project(id, project);
+        let window = self.windows.get_mut(id).unwrap();
+        window.slot = windowed.and_then(|saved| saved.slot);
+        window.floating = windowed.is_none_or(|saved| saved.floating);
+        self.android_windowed = windowed.map(|_| id.clone());
+        self.window_requests
+            .push((id.clone(), WindowRequest::Unfullscreen));
+        self.window_requests.push((
+            id.clone(),
+            WindowRequest::Maximize(windowed.is_none_or(|saved| saved.maximized)),
+        ));
+    }
+
+    fn windowed_placement(&self, id: &ObjectId, project: usize) -> Option<WindowedPlacement> {
+        let window = self.windows.get(id)?;
+        (self.android_windowed.as_ref() == Some(id) && window.project == project).then_some(
+            WindowedPlacement {
+                slot: window.slot,
+                floating: window.floating,
+                maximized: window.maximized,
+            },
+        )
     }
 
     pub(super) fn leave_android(&mut self) {
         self.android_opening = None;
-        if let Some((id, origin)) = self.android_active.take() {
-            if self
-                .windows
-                .get(&id)
-                .is_some_and(|window| window.project == origin)
-            {
-                self.android_parked = Some(id);
+        if let Some(active) = self.android_active.take() {
+            let id = active.window;
+            if let Some(window) = self.windows.get(&id) {
+                if let Some(placement) = active.windowed {
+                    self.place_android(&id, active.origin, Some(placement));
+                } else if window.project == active.origin {
+                    self.android_parked = Some(id);
+                }
             }
-            self.switch_project(origin);
+            self.switch_project(active.origin);
             self.restore_focus();
         }
         self.update_android_ui();
@@ -692,9 +776,11 @@ impl Wm {
     }
 
     fn android_window(&self) -> Option<ObjectId> {
-        self.stack
+        self.android_active
             .iter()
-            .rev()
+            .map(|active| &active.window)
+            .chain(self.android_windowed.iter())
+            .chain(self.stack.iter().rev())
             .find(|id| {
                 self.windows.get(*id).is_some_and(|window| {
                     window.mapped
@@ -707,8 +793,8 @@ impl Wm {
     }
 
     pub(super) fn sync_android(&mut self) {
-        if self.android_active.as_ref().is_some_and(|(id, _)| {
-            self.windows.get(id).is_none_or(|window| {
+        if self.android_active.as_ref().is_some_and(|active| {
+            self.windows.get(&active.window).is_none_or(|window| {
                 window.project != self.active_project || window.output.is_none()
             })
         }) {
@@ -729,19 +815,27 @@ impl Wm {
             return;
         };
         let opening = self.android_opening.take().unwrap();
-        let project = self.config.android_mode.project - 1;
-        self.android_parked = None;
-        self.send_window_to_project(&id, project);
-        let window = self.windows.get_mut(&id).unwrap();
-        window.slot = None;
-        window.floating = true;
-        self.window_requests
-            .push((id.clone(), WindowRequest::Unfullscreen));
-        self.window_requests
-            .push((id.clone(), WindowRequest::Maximize(true)));
+        let restore = match opening.view {
+            View::Dedicated => opening
+                .origin
+                .and_then(|origin| self.windowed_placement(&id, origin)),
+            View::Windowed => self
+                .android_active
+                .take()
+                .filter(|active| active.window == id)
+                .and_then(|active| active.windowed),
+        };
+        let windowed = (opening.view == View::Windowed).then(|| restore.unwrap_or_default());
+        self.place_android(&id, opening.project, windowed);
         if let Some(origin) = opening.origin {
-            self.switch_project(project);
-            self.android_active = Some((id.clone(), origin));
+            self.switch_project(opening.project);
+            if opening.view == View::Dedicated {
+                self.android_active = Some(DedicatedView {
+                    window: id.clone(),
+                    origin,
+                    windowed: restore,
+                });
+            }
             self.raise(&id);
             if self.seats.contains_key(&opening.seat) {
                 self.focus(&opening.seat, Some(id));
@@ -773,9 +867,15 @@ impl Wm {
 
     pub(super) fn android_request(&mut self, request: Request) {
         use {Operation, Request};
-        if matches!(request, Request::Open) && self.config.android_mode.enabled {
+        if matches!(request, Request::Open | Request::OpenWindowed)
+            && self.config.android_mode.enabled
+        {
             if let Some(seat) = self.seats.keys().next().cloned() {
-                self.toggle_android(&seat);
+                if matches!(request, Request::OpenWindowed) {
+                    self.open_android_windowed(&seat);
+                } else {
+                    self.toggle_android(&seat);
+                }
             }
             return;
         }
@@ -798,7 +898,7 @@ impl Wm {
             Request::InstallApk { path } => {
                 self.start_android_work(Operation::InstallApk, None, Some(path))
             }
-            Request::Open => {}
+            Request::Open | Request::OpenWindowed => {}
         }
     }
 

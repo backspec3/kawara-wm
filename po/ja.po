@@ -307,6 +307,10 @@ msgstr "別のプロジェクトへ移動…"
 msgid "Close"
 msgstr "閉じる"
 
+#: src/desktop.rs data/settings.py
+msgid "Open in a window"
+msgstr "ウィンドウで開く"
+
 #: src/desktop.rs
 msgid "Lock screen"
 msgstr "画面をロック"
@@ -450,6 +454,10 @@ msgstr "一致するアプリがありません"
 #: src/desktop.rs
 msgid "Move to project"
 msgstr "移動先のプロジェクト"
+
+#: src/desktop.rs data/settings.py
+msgid "Android"
+msgstr "Android"
 
 #: src/desktop.rs
 msgid "Power"
@@ -770,10 +778,6 @@ msgstr "セッション"
 #: data/settings.py
 msgid "Shortcuts"
 msgstr "ショートカット"
-
-#: data/settings.py
-msgid "Android"
-msgstr "Android"
 
 #: data/settings.py
 msgid "Apply"

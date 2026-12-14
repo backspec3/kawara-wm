@@ -190,6 +190,7 @@ KawaraWM handles notifications, the tray, clipboard history, night light, lockin
 | Play, next, previous and stop keys | Control the playing media player |
 | Super+Alt+N | Toggle night light |
 | The gamepad icon on the panel, or Super+Alt+G | Start game mode (after confirming) or end it |
+| The Android icon on the panel | Left-click to switch to the dedicated project or return. Right-click for **Open in a window** |
 | Super+Alt+Space, or the layout indicator on the panel | Switch keyboard layouts (when two or more are set) |
 | Super+Alt+R | Reload the configuration file |
 
@@ -219,7 +220,12 @@ Steam game windows (`steam_app_*`) go to the game project even outside game mode
 
 Open **Settings → Android** and choose **Install Waydroid and add Android mode** to install both Waydroid and the Android image after administrator authentication. This is available on CachyOS and other Arch-based distributions, regular Fedora, and Debian or Ubuntu systems with Waydroid available in a configured repository. Choose **Use existing Waydroid** to link an initialized installation. On Bazzite, the settings page links to the host setup instructions.
 
-Once setup is complete, the Android icon appears beside the gamepad on the panel. Click it to open the Android home screen on project 8 by default. Click again to return to your previous project and keep Linux apps and the Android session running. You can also switch from the notification center. The Android settings page can install an APK, stop Android, or disable KawaraWM integration. To assign a shortcut, add a binding such as `"Super+Alt+A" = "android-mode"` under `[bindings]`.
+Once setup is complete, the Android icon appears beside the gamepad on the panel.
+
+- **Left-click** to show the Android home screen on its dedicated project (8 by default). Click again to return to your previous project. If Android was open alongside Linux apps, its window returns with you.
+- **Right-click → Open in a window** to show the Android home screen alongside Linux apps in the active project. From the dedicated view, this moves the Android window back to your previous project. This action is also available under **Settings → Android**.
+
+Switching views keeps your Linux apps and Android session running. You can also toggle the dedicated view from the notification center or assign a shortcut such as `"Super+Alt+A" = "android-mode"` under `[bindings]`. The Android settings page can stop Android or disable KawaraWM integration.
 
 Install apps from the Android **Play Store** or select a local package in **Settings → Android → Install APK…** while Android is running. During initial setup, select **Include Google Play Store**. To change an existing standard image, stop Android, choose **Switch to an image with Google Play…**, then select **Android with Google Apps** in Waydroid's setup window. The settings page links to the official instructions if Google Play asks you to certify the device. [Waydroid's Play Protect certification instructions](https://docs.waydro.id/faq/google-play-certification)
 

@@ -341,6 +341,7 @@ class Settings:
         for action, label, callback in [
             ("add", tr("Add Android mode"), self.add_android),
             ("open", tr("Open Android mode"), lambda: send("android", action="open")),
+            ("open_windowed", tr("Open in a window"), lambda: send("android", action="open_windowed")),
             ("install_apk", tr("Install APK…"), self.choose_apk),
             ("stop", tr("Stop Android"), lambda: send("android", action="stop")),
             ("change_image", tr("Switch to an image with Google Play…"), self.change_android_image),
@@ -407,6 +408,7 @@ class Settings:
         for action, visible in {
             "add": (ready and not enabled) or (bool(automatic) and not ready),
             "open": enabled,
+            "open_windowed": enabled and state.get("windowed_supported", False),
             "install_apk": enabled,
             "stop": enabled,
             "change_image": bool(status.get("can_change_image")),
@@ -417,6 +419,7 @@ class Settings:
             button.set_visible(visible)
             allowed = {
                 "open": state["active"] or (not elsewhere and (ready or setup is None)),
+                "open_windowed": not elsewhere and (ready or setup is None),
                 "install_apk": here,
                 "stop": here,
                 "change_image": not (here or elsewhere),

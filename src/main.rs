@@ -456,6 +456,8 @@ enum Action {
 struct AndroidOpening {
     attempt: Instant,
     origin: Option<usize>,
+    project: usize,
+    view: android::View,
     seat: ObjectId,
     deadline: Option<Instant>,
 }
@@ -480,8 +482,8 @@ struct Wm {
     android_error: Option<String>,
     android_messages: Vec<android::Message>,
     android_opening: Option<AndroidOpening>,
-    /// The Android home window and the project to return to.
-    android_active: Option<(ObjectId, usize)>,
+    android_active: Option<android::DedicatedView>,
+    android_windowed: Option<ObjectId>,
     android_parked: Option<ObjectId>,
     /// The configuration file and its text before the display page saved, restored when
     /// wlr-randr refuses the new settings.
@@ -697,12 +699,13 @@ impl Wm {
                 }
             }
             let window = self.windows.get_mut(&id).unwrap();
-            if root == id
-                && self.android_opening.is_some()
-                && android::is_home(window.app_id.as_deref())
+            if let Some(opening) = self
+                .android_opening
+                .as_ref()
+                .filter(|_| root == id && android::is_home(window.app_id.as_deref()))
             {
-                window.project = self.config.android_mode.project - 1;
-                window.floating = true;
+                window.project = opening.project;
+                window.floating = opening.view == android::View::Dedicated;
                 rule_focus = false;
             }
             window.output = output;
@@ -1950,6 +1953,9 @@ impl Wm {
         qh: &QueueHandle<Self>,
     ) {
         match control {
+            Control::OpenAndroidWindow if self.config.android_mode.enabled => {
+                self.open_android_windowed(seat);
+            }
             Control::Launch(index) if self.focus_launcher_pwa(seat, index, false) => {}
             Control::LaunchElsewhere(index) => {
                 self.focus_launcher_pwa(seat, index, true);
@@ -2351,6 +2357,7 @@ impl Wm {
         if android_changed {
             self.leave_android();
             if !self.config.android_mode.enabled {
+                self.android_windowed = None;
                 self.android_parked = None;
             }
             self.update_android_ui();
@@ -2579,9 +2586,6 @@ impl Wm {
             .iter()
             .filter(|(id, _)| self.family_root((*id).clone()) == **id)
             .filter_map(|(_, window)| {
-                if self.config.android_mode.enabled && android::is_home(window.app_id.as_deref()) {
-                    return None;
-                }
                 let identifier = window.identifier.clone()?;
                 let output = window
                     .output
@@ -3806,6 +3810,9 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
         match event {
             river_window_v1::Event::Closed => {
                 let id = window.id();
+                if wm.android_windowed.as_ref() == Some(&id) {
+                    wm.android_windowed = None;
+                }
                 if wm.android_parked.as_ref() == Some(&id) {
                     wm.android_parked = None;
                 }
@@ -4362,6 +4369,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         android_messages: Vec::new(),
         android_opening: None,
         android_active: None,
+        android_windowed: None,
         android_parked: None,
         session_bus,
         system_bus,

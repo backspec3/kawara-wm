@@ -10,6 +10,8 @@ KawaraWM の設定から、希望するユーザーだけが Android 実行環�
 4. 同じ操作で **Linux に戻る**。開始前のプロジェクトへ戻り、Linux のアプリとウィンドウ配置を保持する。Android セッションは再切り替えに備えて稼働を続ける。Android 側の処理も続くため、終了したいときは設定の **Android を停止** を使う。
 5. 設定で **KawaraWM 連携を無効化** すると操作項目を非表示にする。Waydroid のパッケージ、アプリ、データは保持する。
 
+パネルの Android アイコンを右クリックするか、**設定 → Android** から **ウィンドウで開く** を選ぶと、同じ Android ホーム画面を現在のプロジェクトのレイアウトに加える。専用表示から選んだ場合は、表示開始前のプロジェクトに移す。ウィンドウ表示から専用表示に切り替えたあと、アイコンをもう一度左クリックすると Android の窓も元のプロジェクトに戻る。
+
 初回導入時は Google Play ストア付きの `GAPPS` と Play ストアなしの `VANILLA` を選べる。準備済みの標準 `VANILLA` を検出した場合は、Android を停止した状態で Waydroid 公式のセットアップ画面を開ける。イメージの入れ替えはユーザーがその画面で開始する。Play Protect の認証手順は設定画面から開ける。**APK をインストール…** はローカルファイルを実行中のセッションに `waydroid app install` で渡す。 [Waydroid の CLI](https://docs.waydro.id/usage/waydroid-command-line-options)、[Android アプリのインストール手順](https://docs.waydro.id/usage/install-and-run-android-applications)、[Play Protect 認証手順](https://docs.waydro.id/faq/google-play-certification)
 
 ## 初回設定をまとめる設計

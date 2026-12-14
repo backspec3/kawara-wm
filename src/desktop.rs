@@ -139,6 +139,8 @@ pub enum Control {
     /// Panel button or menu row: start game mode (after a confirmation) or end it.
     GameMode,
     AndroidMode,
+    AndroidMenu,
+    OpenAndroidWindow,
     AskGameMode,
     StartGameMode,
     RunPower(PowerAction),
@@ -593,6 +595,7 @@ impl Confirm {
 #[derive(Clone, PartialEq, Eq, Debug)]
 enum MenuKind {
     Apps,
+    Android,
     Power,
     Confirm(Confirm),
     Quick(Kind),
@@ -851,6 +854,14 @@ impl Menu {
                     row(tr("Close"), TaskAction::Close).style(RowStyle::Danger),
                 ]
             }
+            MenuKind::Android => vec![Row::new(tr("Open in a window"), Control::OpenAndroidWindow)
+                .style(
+                    if sources.android_mode == Some(crate::android::MenuMode::Opening) {
+                        RowStyle::Disabled
+                    } else {
+                        RowStyle::Normal
+                    },
+                )],
             MenuKind::Power => {
                 let mut rows = vec![
                     Row::new(tr("Lock screen"), Control::RunPower(PowerAction::Lock)),
@@ -1636,6 +1647,7 @@ impl Desktop {
     ) -> bool {
         let menu = match &control {
             Control::Apps => Some(MenuKind::Apps),
+            Control::AndroidMenu if self.android_mode.is_some() => Some(MenuKind::Android),
             Control::Power => Some(MenuKind::Power),
             Control::AskPower(action) => Some(MenuKind::Confirm(Confirm::Power(*action))),
             Control::AskGameMode => Some(MenuKind::Confirm(Confirm::GameMode)),
@@ -1746,6 +1758,7 @@ impl Desktop {
                 .map(|((x, _, _, _), _)| *x)
         };
         match kind {
+            MenuKind::Android => find(&|control| *control == Control::AndroidMode).unwrap_or(10),
             MenuKind::Session(project) => find(&|c| *c == Control::Project(*project)).unwrap_or(10),
             MenuKind::Task { task, .. } => {
                 find(&|control| matches!(control, Control::Task(id) if *id == task.id))
@@ -1930,7 +1943,9 @@ impl Desktop {
         };
         let max_width = match popup.kind {
             MenuKind::Background(_) => 240,
-            MenuKind::Session(_) | MenuKind::Task { .. } | MenuKind::Power => 280,
+            MenuKind::Android | MenuKind::Session(_) | MenuKind::Task { .. } | MenuKind::Power => {
+                280
+            }
             MenuKind::Confirm(_) => 360,
             _ => 420,
         };
@@ -2795,6 +2810,15 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
             };
             image.text(font, title, (16, 32, title_end), 19.0, palette().ink);
         }
+        MenuKind::Android => {
+            image.text(
+                font,
+                tr("Android"),
+                (16, 32, title_end),
+                19.0,
+                palette().ink,
+            );
+        }
         MenuKind::Power => {
             image.text(font, tr("Power"), (16, 32, title_end), 19.0, palette().ink);
         }
@@ -3169,6 +3193,7 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                                 Control::LaunchElsewhere(index)
                             }
                             (BTN_RIGHT, Control::Project(project)) => Control::SessionMenu(project),
+                            (BTN_RIGHT, Control::AndroidMode) => Control::AndroidMenu,
                             (BTN_RIGHT, Control::Tray(index)) => Control::TrayMenu {
                                 key: tray_key(index)?,
                             },

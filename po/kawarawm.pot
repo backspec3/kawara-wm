@@ -307,6 +307,10 @@ msgstr ""
 msgid "Close"
 msgstr ""
 
+#: src/desktop.rs data/settings.py
+msgid "Open in a window"
+msgstr ""
+
 #: src/desktop.rs
 msgid "Lock screen"
 msgstr ""
@@ -449,6 +453,10 @@ msgstr ""
 
 #: src/desktop.rs
 msgid "Move to project"
+msgstr ""
+
+#: src/desktop.rs data/settings.py
+msgid "Android"
 msgstr ""
 
 #: src/desktop.rs
@@ -769,10 +777,6 @@ msgstr ""
 
 #: data/settings.py
 msgid "Shortcuts"
-msgstr ""
-
-#: data/settings.py
-msgid "Android"
 msgstr ""
 
 #: data/settings.py
