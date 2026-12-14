@@ -6,6 +6,106 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 
+#: src/android.rs data/settings.py
+msgid "Checking Waydroid…"
+msgstr "Waydroid の状態を確認中…"
+
+#: src/android.rs
+msgid "Preparing Android mode…"
+msgstr "Android モードを準備中…"
+
+#: src/android.rs
+msgid "Waydroid image setup is open…"
+msgstr "Waydroid のイメージ設定を開いています…"
+
+#: src/android.rs src/desktop.rs
+msgid "Opening Android…"
+msgstr "Android を起動中…"
+
+#: src/android.rs
+msgid "Stopping Android…"
+msgstr "Android を停止中…"
+
+#: src/android.rs
+msgid "Sending APK to Waydroid…"
+msgstr "Waydroid に APK を送信中…"
+
+#: src/android.rs
+msgid "Waydroid must be set up on the Linux host."
+msgstr "Linux ホスト側で Waydroid を設定してください。"
+
+#: src/android.rs
+msgid "Waydroid returned an unknown setup status."
+msgstr "Waydroid のセットアップ状態を判定できませんでした。"
+
+#: src/android.rs
+msgid "Start the Waydroid container service on the Linux host, then try again."
+msgstr "Linux ホストで Waydroid のコンテナサービスを起動してから、もう一度お試しください。"
+
+#: src/android.rs
+msgid "Set up Waydroid using your distribution's instructions, then check again."
+msgstr "お使いのディストリビューションの手順で Waydroid を設定し、再確認してください。"
+
+#: src/android.rs
+msgid "Installing Waydroid…"
+msgstr "Waydroid をインストール中…"
+
+#: src/android.rs
+msgid "Preparing the Android image…"
+msgstr "Android イメージを準備中…"
+
+#: src/android.rs
+msgid "Waydroid setup did not complete. Check its status and try again."
+msgstr "Waydroid のセットアップが完了しませんでした。状態を確認してから、もう一度お試しください。"
+
+#: src/android.rs
+msgid "Stop Android before changing its image in Waydroid."
+msgstr "イメージを切り替えるには、先に Android を停止してください。"
+
+#: src/android.rs
+msgid "Administrator authentication was canceled."
+msgstr "管理者認証がキャンセルされました。"
+
+#: src/android.rs
+msgid "Waydroid is running on another desktop. Switch to that desktop or stop it there first."
+msgstr "別のデスクトップで Waydroid が動作しています。そのデスクトップに切り替えるか、そこで Waydroid を停止してください。"
+
+#: src/android.rs
+msgid "Set up Waydroid before opening Android mode."
+msgstr "Android モードを開くには、先に Waydroid をセットアップしてください。"
+
+#: src/android.rs
+msgid "Waydroid failed to open. Check the Waydroid log for details."
+msgstr "Waydroid を起動できませんでした。Waydroid のログを確認してください。"
+
+#: src/android.rs
+msgid "Open Android mode before installing an APK."
+msgstr "APK をインストールするには、先に Android モードを開いてください。"
+
+#: src/android.rs
+msgid "Choose a local APK file."
+msgstr "ローカルの APK ファイルを選んでください。"
+
+#: src/android.rs
+msgid "End game mode before opening Android mode."
+msgstr "ゲームモードを終了してから Android モードを開いてください。"
+
+#: src/android.rs
+msgid "Android did not appear on this desktop. Check the Waydroid log for details."
+msgstr "このデスクトップに Android が表示されませんでした。Waydroid のログを確認してください。"
+
+#: src/android.rs
+msgid "Android is ready on its project."
+msgstr "Android の準備ができました。設定したプロジェクトから開けます。"
+
+#: src/android.rs
+msgid "Android mode is ready."
+msgstr "Android モードの準備ができました。"
+
+#: src/android.rs
+msgid "Waydroid processed the APK request. Check the Android launcher for the app."
+msgstr "Waydroid への APK 送信が完了しました。Android のランチャーでアプリを確認してください。"
+
 #: src/apps.rs
 msgid "Terminal"
 msgstr "端末"
@@ -256,6 +356,14 @@ msgid "Game mode"
 msgstr "ゲームモード"
 
 #: src/desktop.rs
+msgid "Android mode"
+msgstr "Android モード"
+
+#: src/desktop.rs data/settings.py
+msgid "Return to Linux"
+msgstr "Linux に戻る"
+
+#: src/desktop.rs
 msgid "Display settings…"
 msgstr "ディスプレイ設定…"
 
@@ -323,7 +431,7 @@ msgstr "実行しますか？"
 msgid "OK"
 msgstr "実行"
 
-#: src/desktop.rs
+#: src/desktop.rs data/settings.py
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -438,6 +546,10 @@ msgstr "夜間モードをオフにしました"
 #: src/main.rs
 msgid "Set two or more layouts in [keyboard] layout to switch"
 msgstr "切り替えるには [keyboard] の layout に 2 つ以上の配列を設定してください"
+
+#: src/main.rs
+msgid "Return to Linux before starting game mode."
+msgstr "ゲームモードを始めるには、先に Linux に戻ってください。"
 
 #: src/main.rs
 msgid "Clipboard history is not supported"
@@ -660,6 +772,10 @@ msgid "Shortcuts"
 msgstr "ショートカット"
 
 #: data/settings.py
+msgid "Android"
+msgstr "Android"
+
+#: data/settings.py
 msgid "Apply"
 msgstr "適用"
 
@@ -674,6 +790,106 @@ msgstr "保存して適用しました"
 #: data/settings.py
 msgid "System default"
 msgstr "システム既定"
+
+#: data/settings.py
+msgid "Waydroid setup instructions"
+msgstr "Waydroid の導入手順"
+
+#: data/settings.py
+msgid "Include Google Play Store"
+msgstr "Google Play ストアを含める"
+
+#: data/settings.py
+msgid "Google Play certification instructions"
+msgstr "Google Play の認証手順"
+
+#: data/settings.py
+msgid "Add Android mode"
+msgstr "Android モードを追加"
+
+#: data/settings.py
+msgid "Open Android mode"
+msgstr "Android モードを開く"
+
+#: data/settings.py
+msgid "Install APK…"
+msgstr "APK をインストール…"
+
+#: data/settings.py
+msgid "Stop Android"
+msgstr "Android を停止"
+
+#: data/settings.py
+msgid "Switch to an image with Google Play…"
+msgstr "Google Play 付きイメージに切り替え…"
+
+#: data/settings.py
+msgid "Disable KawaraWM integration"
+msgstr "KawaraWM 連携を無効化"
+
+#: data/settings.py
+msgid "Check again"
+msgstr "再確認"
+
+#: data/settings.py
+msgid "Android project"
+msgstr "Android のプロジェクト"
+
+#: data/settings.py
+msgid "Waydroid is running on another desktop."
+msgstr "別のデスクトップで Waydroid が動作しています。"
+
+#: data/settings.py
+msgid "Android is running on this desktop."
+msgstr "このデスクトップで Android が動作しています。"
+
+#: data/settings.py
+msgid "Waydroid is ready with Google Play Store."
+msgstr "Google Play ストア付きの Waydroid を利用できます。"
+
+#: data/settings.py
+msgid "The installed Android image has no Google Play Store."
+msgstr "現在の Android イメージには Google Play ストアが含まれていません。"
+
+#: data/settings.py
+msgid "Waydroid is ready."
+msgstr "Waydroid を利用できます。"
+
+#: data/settings.py
+msgid "Waydroid needs an Android image."
+msgstr "Waydroid に Android イメージを設定してください。"
+
+#: data/settings.py
+msgid "Waydroid is not installed."
+msgstr "Waydroid がインストールされていません。"
+
+#: data/settings.py
+msgid "Use existing Waydroid"
+msgstr "既存の Waydroid を使う"
+
+#: data/settings.py
+msgid "Install Waydroid and add Android mode"
+msgstr "Waydroid をインストールして Android モードを追加"
+
+#: data/settings.py
+msgid "Switch to an image with Google Play?"
+msgstr "Google Play 付きイメージに切り替えますか？"
+
+#: data/settings.py
+msgid "This replaces the Android system image. Back up any important Android data before continuing. In Waydroid's setup window, choose Android with Google Apps."
+msgstr "Android のシステムイメージを置き換えます。大切な Android データは先にバックアップしてください。Waydroid の設定画面で Android with Google Apps を選びます。"
+
+#: data/settings.py
+msgid "Open Waydroid setup"
+msgstr "Waydroid の設定を開く"
+
+#: data/settings.py
+msgid "Choose an APK"
+msgstr "APK を選択"
+
+#: data/settings.py
+msgid "Android packages"
+msgstr "Android パッケージ"
 
 #: data/settings.py
 msgid "Dark"

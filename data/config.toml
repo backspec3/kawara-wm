@@ -65,6 +65,10 @@
 #                          # windows game mode leaves open (app_id; * is a wildcard)
 # steam_rules = true       # Steam games go to the game project; small Steam windows float
 
+[android_mode]
+# enabled = false         # Enable from Settings → Android after preparing Waydroid
+# project = 8             # Show the Android home screen on this project (1–9)
+
 [session]
 # Window placement is saved automatically 30 seconds after windows change, and when you
 # log out or shut down.

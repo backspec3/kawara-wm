@@ -1,3 +1,4 @@
+mod android;
 mod apps;
 mod autostart;
 mod bus;
@@ -446,9 +447,17 @@ enum Action {
     Media(MediaKey),
     NightLight,
     GameMode,
+    AndroidMode,
     KeyboardLayout,
     DismissNotifications,
     ReloadConfig,
+}
+
+struct AndroidOpening {
+    attempt: Instant,
+    origin: Option<usize>,
+    seat: ObjectId,
+    deadline: Option<Instant>,
 }
 
 struct Wm {
@@ -465,6 +474,15 @@ struct Wm {
     settings_window: Option<std::sync::mpsc::Sender<serde_json::Value>>,
     settings_requests: Vec<settings::Message>,
     settings_preview: bool,
+    android_status: Option<android::Status>,
+    android_busy: Option<android::Operation>,
+    android_progress: Option<&'static str>,
+    android_error: Option<String>,
+    android_messages: Vec<android::Message>,
+    android_opening: Option<AndroidOpening>,
+    /// The Android home window and the project to return to.
+    android_active: Option<(ObjectId, usize)>,
+    android_parked: Option<ObjectId>,
     /// The configuration file and its text before the display page saved, restored when
     /// wlr-randr refuses the new settings.
     display_rollback: Option<(PathBuf, String)>,
@@ -555,6 +573,7 @@ impl Wm {
         self.windows
             .get(id)
             .is_some_and(|window| window.project == self.active_project && window.output.is_some())
+            && !self.is_android_parked(id)
     }
 
     fn output_named(&self, name: &str) -> Option<ObjectId> {
@@ -678,6 +697,14 @@ impl Wm {
                 }
             }
             let window = self.windows.get_mut(&id).unwrap();
+            if root == id
+                && self.android_opening.is_some()
+                && android::is_home(window.app_id.as_deref())
+            {
+                window.project = self.config.android_mode.project - 1;
+                window.floating = true;
+                rule_focus = false;
+            }
             window.output = output;
             window.handle.use_csd();
             window
@@ -829,6 +856,12 @@ impl Wm {
         self.desktop.close_menu();
         self.urgent[project] = false;
         if project != self.active_project {
+            if let Some(opening) = &mut self.android_opening {
+                opening.origin = None;
+            }
+            if self.android_active.take().is_some() {
+                self.update_android_ui();
+            }
             let from = self.active_project;
             let mut members = self.windows.values().filter(|window| {
                 (window.project == from || window.project == project) && window.output.is_some()
@@ -923,9 +956,15 @@ impl Wm {
 
     fn autosave_snapshot(&self, seat: &ObjectId, apps: &[apps::App]) -> Autosave {
         let projects = (0..PROJECT_COUNT)
-            .map(|project| self.snapshot(seat, project, &self.project_windows(project), apps))
+            .map(|project| {
+                let mut windows = self.project_windows(project);
+                if self.config.android_mode.enabled {
+                    windows.retain(|id| !android::is_home(self.windows[id].app_id.as_deref()));
+                }
+                self.snapshot(seat, project, &windows, apps)
+            })
             .collect();
-        Autosave::new(self.active_project, projects)
+        Autosave::new(self.persisted_project(), projects)
     }
 
     /// Writes the autosave once its time has come.
@@ -1274,6 +1313,9 @@ impl Wm {
             Some(self.battery_deadline),
             self.desktop.notifications.next_deadline(),
             self.sleep_release,
+            self.android_opening
+                .as_ref()
+                .and_then(|opening| opening.deadline),
             match &self.login_restore {
                 Some(login) if self.restore.is_none() && !self.seats.is_empty() => {
                     Some(login.start)
@@ -1808,7 +1850,24 @@ impl Wm {
                 }
             }
             Action::ReloadConfig => self.reload_config(),
+            Action::AndroidMode | Action::Desktop(Control::AndroidMode, _) => {
+                if self.config.android_mode.enabled {
+                    self.toggle_android(seat);
+                } else {
+                    self.desktop_control(
+                        seat,
+                        Control::Settings(settings::Page::Android),
+                        None,
+                        qh,
+                    );
+                }
+            }
             Action::GameMode | Action::Desktop(Control::GameMode, _) => {
+                if self.android_active.is_some() || self.android_opening.is_some() {
+                    self.desktop
+                        .notice(locale::tr("Return to Linux before starting game mode.").into());
+                    return;
+                }
                 if self.game_mode {
                     self.desktop.close_menu();
                     self.stop_game_mode();
@@ -1821,7 +1880,9 @@ impl Wm {
             }
             Action::Desktop(Control::StartGameMode, _) => {
                 self.desktop.close_menu();
-                self.start_game_mode(seat);
+                if self.android_active.is_none() && self.android_opening.is_none() {
+                    self.start_game_mode(seat);
+                }
             }
             Action::Desktop(control, output) => self.desktop_control(seat, control, output, qh),
             _ => {}
@@ -1991,6 +2052,7 @@ impl Wm {
                         Err(error) => self.desktop.error(error),
                     }
                 }
+                self.update_android_ui();
             }
             Control::Clipboard => {
                 if !self.clipboard.available() {
@@ -2069,7 +2131,11 @@ impl Wm {
             let others: Vec<ObjectId> = self
                 .project_windows(project)
                 .into_iter()
-                .filter(|id| !game.keeps(self.windows[id].app_id.as_deref()))
+                .filter(|id| {
+                    let app_id = self.windows[id].app_id.as_deref();
+                    !(game.keeps(app_id)
+                        || self.config.android_mode.enabled && android::is_home(app_id))
+                })
                 .collect();
             if others.is_empty() {
                 continue;
@@ -2280,7 +2346,15 @@ impl Wm {
         let font_changed = config.appearance.font != self.config.appearance.font
             || config.appearance.font_index != self.config.appearance.font_index;
         let theme_changed = config.appearance.theme != self.config.appearance.theme;
+        let android_changed = config.android_mode != self.config.android_mode;
         self.config = config;
+        if android_changed {
+            self.leave_android();
+            if !self.config.android_mode.enabled {
+                self.android_parked = None;
+            }
+            self.update_android_ui();
+        }
         if theme_changed {
             self.desktop.set_theme(self.config.appearance.theme);
         }
@@ -2446,9 +2520,10 @@ impl Wm {
         for (id, seat) in &seats {
             self.clipboard.add_seat(id, seat, qh);
         }
-        let fullscreen = self.windows.values().any(|window| {
-            window.fullscreen && window.project == self.active_project && window.output.is_some()
-        });
+        let fullscreen = self
+            .windows
+            .iter()
+            .any(|(id, window)| window.fullscreen && self.is_visible(id));
         let inhibited = self.dbus_inhibited || fullscreen;
         let (lock_after, screen_off_after) = if inhibited {
             (0, 0)
@@ -2504,6 +2579,9 @@ impl Wm {
             .iter()
             .filter(|(id, _)| self.family_root((*id).clone()) == **id)
             .filter_map(|(_, window)| {
+                if self.config.android_mode.enabled && android::is_home(window.app_id.as_deref()) {
+                    return None;
+                }
                 let identifier = window.identifier.clone()?;
                 let output = window
                     .output
@@ -2526,7 +2604,7 @@ impl Wm {
             })
             .collect();
         let encoded = state::encode(&state::RuntimeState {
-            active_project: self.active_project,
+            active_project: self.persisted_project(),
             layouts: self.layouts.to_vec(),
             tile_profiles: self.tile_profiles.to_vec(),
             windows,
@@ -2976,12 +3054,14 @@ impl Wm {
 
     fn manage(&mut self, qh: &QueueHandle<Self>) {
         self.timer_requested = false;
+        self.handle_android_messages();
         self.apply_settings_requests();
         self.tick();
         self.install_bindings(qh);
         self.place_new_windows();
         self.sync_window_assignments();
         self.apply_actions(qh);
+        self.sync_android();
         self.handle_window_requests();
         self.advance_restore();
         self.advance_login_restore();
@@ -3063,6 +3143,7 @@ impl Wm {
             dnd: self.desktop.notifications.do_not_disturb,
             night_light: self.night_light.active(),
             game_mode: self.game_mode,
+            android_mode: self.desktop.android_mode,
         }
     }
 
@@ -3070,6 +3151,11 @@ impl Wm {
         let frame = self.transition_frame();
         let previous = frame.as_ref().map(|frame| frame.from);
         let front = frame.as_ref().map(|frame| frame.front);
+        let parked = self
+            .android_parked
+            .as_ref()
+            .map(|id| self.family(id))
+            .unwrap_or_default();
         if self.transition_front != front {
             self.restack = true;
             self.transition_front = front;
@@ -3098,7 +3184,9 @@ impl Wm {
                     .find(|(output, _)| output == id)
                     .map(|(_, state)| state)
             });
-            let visible = window.project == self.active_project || previous == Some(window.project);
+            let visible = (window.project == self.active_project
+                || previous == Some(window.project))
+                && !parked.contains(id);
             let border = border_width > 0
                 && window.project == self.active_project
                 && output.is_some()
@@ -3211,8 +3299,9 @@ impl Wm {
         let panel = self.panel_state();
         let fullscreen_outputs = self
             .windows
-            .values()
-            .filter_map(|window| match &window.arrangement {
+            .iter()
+            .filter(|(id, _)| !parked.contains(id))
+            .filter_map(|(_, window)| match &window.arrangement {
                 Arrangement::Fullscreen(output) => Some(output),
                 _ => None,
             })
@@ -3309,6 +3398,7 @@ impl Wm {
     fn handle_event(&mut self, event: Event) {
         match event {
             Event::Settings(message) => self.settings_requests.push(message),
+            Event::Android(message) => self.android_messages.push(message),
             Event::ConfigChanged => self.config_file_changed(),
             Event::Notify(notification) => {
                 self.mark_urgent(&notification);
@@ -3428,6 +3518,10 @@ impl Wm {
                 Message::Request(Request::CancelPreview) => {
                     page = "wallpaper";
                     self.restore_wallpaper()
+                }
+                Message::Request(Request::Android(request)) => {
+                    self.android_request(request);
+                    continue;
                 }
                 Message::Request(Request::Apply {
                     page: name,
@@ -3712,6 +3806,9 @@ impl Dispatch<RiverWindowV1, ()> for Wm {
         match event {
             river_window_v1::Event::Closed => {
                 let id = window.id();
+                if wm.android_parked.as_ref() == Some(&id) {
+                    wm.android_parked = None;
+                }
                 if let Some(state) = wm.windows.remove(&id) {
                     state.node.destroy();
                 }
@@ -4258,6 +4355,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         settings_requests: Vec::new(),
         display_rollback: None,
         settings_preview: false,
+        android_status: None,
+        android_busy: None,
+        android_progress: None,
+        android_error: None,
+        android_messages: Vec::new(),
+        android_opening: None,
+        android_active: None,
+        android_parked: None,
         session_bus,
         system_bus,
         launch_focus: None,
@@ -4311,6 +4416,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     wm.game_mode = wm.saved_state.as_ref().is_some_and(|state| state.game_mode);
     wm.desktop.game_mode = wm.game_mode;
+    wm.update_android_ui();
     wm.apply_config(config, config_error);
     if let Some(path) = config::path() {
         let events = wm.events.clone();

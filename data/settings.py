@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 import gi
@@ -156,6 +157,7 @@ class Settings:
     def __init__(self, app, initial):
         self.initial = initial
         self.wallpaper_dialog = None
+        self.apk_dialog = None
         self.font_pattern = None
         self.audio_refreshing = False
         self.audio_updating = False
@@ -179,13 +181,14 @@ class Settings:
         self.window.connect("close-request", self.close)
         self.window.set_titlebar(Gtk.HeaderBar())
         self.notebook = Gtk.Notebook()
+        self.notebook.set_scrollable(True)
         self.notebook.set_margin_top(12)
         self.notebook.set_margin_bottom(12)
         self.notebook.set_margin_start(12)
         self.notebook.set_margin_end(12)
         self.window.set_child(self.notebook)
         self.pages = {}
-        for name, title, build in [
+        pages = [
             ("wallpaper", tr("Wallpaper"), self.wallpaper),
             ("display", tr("Display"), self.display),
             ("font", tr("Font"), self.font),
@@ -193,7 +196,11 @@ class Settings:
             ("keyboard", tr("Keyboard"), self.keyboard),
             ("session", tr("Session"), self.session),
             ("shortcuts", tr("Shortcuts"), self.build_shortcuts),
-        ]:
+        ]
+        # The installed settings script may be newer than the running window manager.
+        if "android_project" in initial:
+            pages.insert(-1, ("android", tr("Android"), self.android))
+        for name, title, build in pages:
             page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
             for margin in ("top", "bottom", "start", "end"):
                 getattr(page, f"set_margin_{margin}")(16)
@@ -209,6 +216,8 @@ class Settings:
 
     def show(self, page):
         if page in self.pages:
+            if page == "android" and self.notebook.get_current_page() == self.pages[page]:
+                send("android", action="refresh")
             self.notebook.set_current_page(self.pages[page])
         if page == "display" and not self.display_dirty():
             self.refresh_displays()
@@ -225,6 +234,8 @@ class Settings:
             GLib.idle_add(self.refresh_sound_once)
         if index == self.pages["display"] and not self.display_dirty():
             self.refresh_displays()
+        if index == self.pages.get("android"):
+            send("android", action="refresh")
 
     def close(self, _window):
         if self.display_countdown is not None:
@@ -233,6 +244,9 @@ class Settings:
         if self.wallpaper_dialog is not None:
             self.wallpaper_dialog.destroy()
             self.wallpaper_dialog = None
+        if self.apk_dialog is not None:
+            self.apk_dialog.destroy()
+            self.apk_dialog = None
         send("cancel_preview")
         return False
 
@@ -271,6 +285,8 @@ class Settings:
         send("apply", page=page, changes=changes)
 
     def response(self, response):
+        if "android" in response and "android" in self.pages:
+            self.android_response(response["android"])
         if "bindings" in response:
             self.update_bindings(response["bindings"])
         if "show" in response:
@@ -304,6 +320,154 @@ class Settings:
         if page == "display":
             self.display_response(response)
         return False
+
+    def android(self, page):
+        self.android_status = Gtk.Label(label=tr("Checking Waydroid…"), xalign=0, wrap=True)
+        page.append(self.android_status)
+        self.android_guide = Gtk.LinkButton(label=tr("Waydroid setup instructions"))
+        self.android_guide.set_halign(Gtk.Align.START)
+        self.android_guide.set_visible(False)
+        page.append(self.android_guide)
+        self.android_google_play = Gtk.CheckButton(label=tr("Include Google Play Store"), active=True)
+        self.android_google_play.set_visible(False)
+        page.append(self.android_google_play)
+        self.android_certification = Gtk.LinkButton(
+            label=tr("Google Play certification instructions"),
+            uri="https://docs.waydro.id/faq/google-play-certification")
+        self.android_certification.set_halign(Gtk.Align.START)
+        self.android_certification.set_visible(False)
+        page.append(self.android_certification)
+        self.android_buttons = {}
+        for action, label, callback in [
+            ("add", tr("Add Android mode"), self.add_android),
+            ("open", tr("Open Android mode"), lambda: send("android", action="open")),
+            ("install_apk", tr("Install APK…"), self.choose_apk),
+            ("stop", tr("Stop Android"), lambda: send("android", action="stop")),
+            ("change_image", tr("Switch to an image with Google Play…"), self.change_android_image),
+            ("disable", tr("Disable KawaraWM integration"), lambda: send("android", action="disable")),
+            ("refresh", tr("Check again"), lambda: send("android", action="refresh")),
+        ]:
+            button = self.button(label, callback)
+            button.set_halign(Gtk.Align.START)
+            button.set_visible(False)
+            self.android_buttons[action] = button
+            page.append(button)
+        self.android_project_saved = self.initial["android_project"]
+        self.android_project = Gtk.SpinButton.new_with_range(1, 9, 1)
+        self.android_project.set_value(self.android_project_saved)
+        self.labeled(page, tr("Android project"), self.android_project)
+        self.footer(page, "android", lambda: self.apply("android", {
+            "project": self.android_project.get_value_as_int(),
+        }))
+
+    def android_response(self, state):
+        status = state.get("status") or {}
+        setup = status.get("setup")
+        enabled = state["enabled"]
+        ready = setup == "ready"
+        busy = bool(state["progress"])
+        elsewhere = status.get("elsewhere", False)
+        here = status.get("here", False)
+        automatic = status.get("automatic", False)
+        image = status.get("image")
+        if elsewhere:
+            summary = tr("Waydroid is running on another desktop.")
+        elif here:
+            summary = tr("Android is running on this desktop.")
+        elif image == "google_play":
+            summary = tr("Waydroid is ready with Google Play Store.")
+        elif image == "vanilla":
+            summary = tr("The installed Android image has no Google Play Store.")
+        elif ready:
+            summary = tr("Waydroid is ready.")
+        elif setup == "uninitialized":
+            summary = tr("Waydroid needs an Android image.")
+        elif setup == "missing":
+            summary = tr("Waydroid is not installed.")
+        else:
+            summary = ""
+        self.android_status.set_label(state["progress"] or state["error"] or summary)
+        self.android_guide.set_visible(not ready and not busy)
+        self.android_guide.set_uri(
+            "https://docs.bazzite.gg/Installing_and_Managing_Software/Waydroid_Setup_Guide/"
+            if status.get("bazzite") else "https://docs.waydro.id/usage/install-on-desktops")
+        self.android_google_play.set_visible(
+            bool(self.initial.get("android_image_selection") and automatic and not ready))
+        self.android_google_play.set_sensitive(not busy)
+        self.android_certification.set_visible(image == "google_play")
+        if ready:
+            add_label = tr("Use existing Waydroid")
+        elif setup == "missing":
+            add_label = tr("Install Waydroid and add Android mode")
+        else:
+            add_label = tr("Add Android mode")
+        self.android_buttons["add"].set_label(add_label)
+        self.android_buttons["open"].set_label(
+            tr("Return to Linux") if state["active"] else tr("Open Android mode"))
+        for action, visible in {
+            "add": (ready and not enabled) or (bool(automatic) and not ready),
+            "open": enabled,
+            "install_apk": enabled,
+            "stop": enabled,
+            "change_image": bool(status.get("can_change_image")),
+            "disable": enabled,
+            "refresh": True,
+        }.items():
+            button = self.android_buttons[action]
+            button.set_visible(visible)
+            allowed = {
+                "open": state["active"] or (not elsewhere and (ready or setup is None)),
+                "install_apk": here,
+                "stop": here,
+                "change_image": not (here or elsewhere),
+            }.get(action, True)
+            button.set_sensitive(not busy and allowed)
+        if state["project"] != self.android_project_saved:
+            self.android_project_saved = state["project"]
+            self.android_project.set_value(state["project"])
+
+    def add_android(self):
+        if self.android_google_play.get_visible() and self.android_google_play.get_active():
+            send("android", action="add", image="google_play")
+        else:
+            send("android", action="add")
+
+    def change_android_image(self):
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window, modal=True,
+            text=tr("Switch to an image with Google Play?"),
+            secondary_text=tr("This replaces the Android system image. Back up any important Android data before continuing. In Waydroid's setup window, choose Android with Google Apps."))
+        dialog.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
+        dialog.add_button(tr("Open Waydroid setup"), Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+
+        def response(dialog, response_id):
+            dialog.destroy()
+            if response_id == Gtk.ResponseType.ACCEPT:
+                send("android", action="change_image")
+
+        dialog.connect("response", response)
+        dialog.present()
+
+    def choose_apk(self):
+        if self.apk_dialog is not None:
+            return
+        dialog = Gtk.FileChooserNative.new(tr("Choose an APK"), self.window,
+                                           Gtk.FileChooserAction.OPEN, None, None)
+        packages = Gtk.FileFilter(name=tr("Android packages"))
+        packages.add_suffix("apk")
+        dialog.add_filter(packages)
+
+        def selected(chooser, response):
+            file = chooser.get_file() if response == Gtk.ResponseType.ACCEPT else None
+            self.apk_dialog = None
+            chooser.destroy()
+            if file and (path := file.get_path()):
+                send("android", action="install_apk", path=path)
+
+        dialog.connect("response", selected)
+        self.apk_dialog = dialog
+        dialog.show()
 
     def wallpaper(self, page):
         self.theme = Gtk.ComboBoxText()
@@ -938,15 +1102,26 @@ def main():
     TRANSLATIONS.update(initial.pop("translations", {}))
     app = Gtk.Application(application_id="io.github.backspec3.KawaraWM.Settings",
                           flags=Gio.ApplicationFlags.NON_UNIQUE)
+    startup_failed = False
+
     def activate(application):
-        settings = Settings(application, initial)
+        nonlocal startup_failed
+        try:
+            settings = Settings(application, initial)
+        except Exception:
+            traceback.print_exc()
+            startup_failed = True
+            application.quit()
+            return
+
         def read():
             for line in sys.stdin:
                 GLib.idle_add(settings.response, json.loads(line))
             GLib.idle_add(application.quit)
         threading.Thread(target=read, daemon=True).start()
     app.connect("activate", activate)
-    return app.run(None)
+    status = app.run(None)
+    return status or int(startup_failed)
 
 
 if __name__ == "__main__":

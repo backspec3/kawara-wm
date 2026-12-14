@@ -25,6 +25,7 @@ pub struct Config {
     pub night_light: NightLight,
     pub commands: Commands,
     pub game_mode: GameMode,
+    pub android_mode: AndroidMode,
     pub session: SessionSettings,
     pub autostart: Vec<String>,
     pub bindings: BTreeMap<String, String>,
@@ -352,6 +353,22 @@ pub struct SessionSettings {
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields)]
+pub struct AndroidMode {
+    pub enabled: bool,
+    pub project: usize,
+}
+
+impl Default for AndroidMode {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            project: 8,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
 pub struct GameMode {
     /// The project games are placed in and shown on (1–9).
     pub project: usize,
@@ -583,6 +600,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
     if !(1..=PROJECT_COUNT).contains(&config.game_mode.project) {
         return Err(format!("game_mode project must be 1–{PROJECT_COUNT}"));
     }
+    if !(1..=PROJECT_COUNT).contains(&config.android_mode.project) {
+        return Err(format!("android_mode project must be 1–{PROJECT_COUNT}"));
+    }
     for rule in &config.rules {
         if rule
             .project
@@ -773,6 +793,7 @@ pub fn parse_action(text: &str) -> Result<Option<Action>, String> {
         ("media", "stop") => Action::Media(MediaKey::Stop),
         ("night-light", "") => Action::NightLight,
         ("game-mode", "") => Action::GameMode,
+        ("android-mode", "") => Action::AndroidMode,
         ("keyboard-layout", "" | "next") => Action::KeyboardLayout,
         ("reload-config", "") => Action::ReloadConfig,
         _ => return Err(format!("unknown action {text:?}")),

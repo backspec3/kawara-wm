@@ -26,6 +26,7 @@ pub enum Page {
     Wallpaper,
     Display,
     Shortcuts,
+    Android,
 }
 
 impl Page {
@@ -35,6 +36,7 @@ impl Page {
             Self::Wallpaper => "wallpaper",
             Self::Display => "display",
             Self::Shortcuts => "shortcuts",
+            Self::Android => "android",
         }
     }
 
@@ -55,6 +57,7 @@ pub enum Request {
         mode: String,
     },
     CancelPreview,
+    Android(crate::android::Request),
     Apply {
         page: String,
         changes: BTreeMap<String, Value>,
@@ -153,6 +156,8 @@ pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value 
         "repeat_delay": config.keyboard.repeat_delay, "bindings": binding_list(config),
         "display_settings": config.commands.display_settings,
         "restore_on_login": config.session.restore_on_login,
+        "android_project": config.android_mode.project,
+        "android_image_selection": true,
     })
 }
 
@@ -300,6 +305,10 @@ pub fn edit(
                 let restore = v.as_bool().ok_or("Expected a boolean")?;
                 update_table(&mut document, "session")?.insert(&key, value(restore));
             }
+            ("android", "project") => {
+                let project = v.as_i64().ok_or("Expected a project number")?;
+                update_table(&mut document, "android_mode")?.insert(&key, value(project));
+            }
             ("display", "outputs") => set_outputs(
                 &mut document,
                 serde_json::from_value(v).map_err(|e| e.to_string())?,
@@ -355,6 +364,16 @@ pub fn edit(
     Ok((text, candidate))
 }
 
+pub fn edit_android_enabled(source: &str, enabled: bool) -> Result<(String, Config), String> {
+    let mut document = source
+        .parse::<DocumentMut>()
+        .map_err(|error| error.to_string())?;
+    update_table(&mut document, "android_mode")?.insert("enabled", value(enabled));
+    let text = document.to_string();
+    let config = config::parse(&text)?;
+    Ok((text, config))
+}
+
 pub fn write(path: &std::path::Path, text: &str) -> io::Result<()> {
     let mut temp = path.as_os_str().to_os_string();
     temp.push(format!(".settings-{}", std::process::id()));
@@ -377,6 +396,51 @@ pub fn write(path: &std::path::Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn android_settings_keep_enablement_and_project_independent() {
+        let (source, config) = edit_android_enabled("[android_mode]\nproject = 6\n", true).unwrap();
+        assert!(config.android_mode.enabled);
+        assert_eq!(config.android_mode.project, 6);
+        let changes = BTreeMap::from([("project".into(), json!(4))]);
+        let (_, config) = edit(&source, "android", changes, false).unwrap();
+        assert!(config.android_mode.enabled);
+        assert_eq!(config.android_mode.project, 4);
+        let invalid = BTreeMap::from([("project".into(), json!(0))]);
+        assert!(edit(&source, "android", invalid, false).is_err());
+    }
+
+    #[test]
+    fn android_request_reads_a_path_as_one_value() {
+        let request = serde_json::from_value::<Request>(json!({
+            "op": "android", "action": "install_apk", "path": "/tmp/app with spaces.apk",
+        }))
+        .unwrap();
+        assert!(
+            matches!(request, Request::Android(crate::android::Request::InstallApk { path })
+            if path == Path::new("/tmp/app with spaces.apk"))
+        );
+    }
+
+    #[test]
+    fn android_setup_accepts_only_known_image_choices() {
+        use crate::android::{Image, Request as AndroidRequest};
+        let setup = |request| serde_json::from_value::<Request>(request);
+        assert!(matches!(
+            setup(json!({"op": "android", "action": "add"})),
+            Ok(Request::Android(AndroidRequest::Add {
+                image: Image::Vanilla
+            }))
+        ));
+        assert!(matches!(
+            setup(json!({"op": "android", "action": "add", "image": "google_play"})),
+            Ok(Request::Android(AndroidRequest::Add {
+                image: Image::GooglePlay
+            }))
+        ));
+        assert!(setup(json!({"op": "android", "action": "add", "image": "custom"})).is_err());
+    }
 
     #[test]
     fn session_edit_saves_restore_on_login() {

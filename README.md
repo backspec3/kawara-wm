@@ -215,6 +215,16 @@ XWayland（X11）で動くアプリは、タイトルバーや窓の端をドラ
 
 Steam のゲームの窓（`steam_app_*`）は、ゲームモードでなくてもゲーム用のプロジェクトに置かれ、そのプロジェクトに切り替わります。フレンドリストや設定など Steam の小さな窓は浮かせて開きます。閉じない窓やゲーム用のプロジェクトは設定ファイルの `[game_mode]` で変えられます。
 
+## Android モード
+
+**設定 → Android** で **Waydroid をインストールして Android モードを追加** を押すと、管理者認証を経て Waydroid 本体と Android イメージを導入します。CachyOS・Arch 系、通常版 Fedora、設定済みのリポジトリから Waydroid を取得できる Debian・Ubuntu 系に対応しています。セットアップ済みなら **既存の Waydroid を使う** を選べます。Bazzite では設定画面のリンクからホスト側のセットアップ手順を確認できます。
+
+追加すると、パネルのゲームパッドの右隣に Android アイコンが表示されます。アイコンを押すと Android のホームを開き、もう一度押すと元のプロジェクトに戻ります。Android の表示先は既定でプロジェクト 8 です。Linux のアプリと Android セッションは開いたままです。通知センターからも切り替えられます。**設定 → Android** では APK のインストール、Android の停止、KawaraWM 連携の無効化ができます。ショートカットを使うには `[bindings]` に `"Super+Alt+A" = "android-mode"` などを追加します。
+
+アプリは Android 側の **Play ストア**、または Android 起動中に **設定 → Android → APK をインストール…** から追加できます。初回導入では **Google Play ストアを含める** を選べます。既存の標準イメージを切り替える場合は、Android を停止し、**Google Play 付きイメージに切り替え…** から Waydroid を開き、**Android with Google Apps** を選びます。Play Protect の認証を求められた場合は、設定画面から公式手順を開けます。 [Waydroid の Play Protect 認証手順](https://docs.waydro.id/faq/google-play-certification)
+
+Bazzite ＋ Distrobox でネスト起動する場合は、ホストから River の Wayland ソケットに接続できることが必要です。導入環境ごとの方針は [Android モードの設計](docs/android-mode.md) を参照してください。
+
 ## 通知
 
 KawaraWM は通知サーバー（`org.freedesktop.Notifications`）として動き、通知を画面右上に表示します。クリックするとアプリの既定の動作を行い、× で閉じます。ボタン付きの通知はボタンも表示します。緊急の通知は自動では消えません。
@@ -296,6 +306,7 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 | `[idle]` | ロックまでと画面オフまでの秒数、サスペンド前のロック |
 | `[night_light]` | 夜間モードの時間帯と色温度 |
 | `[game_mode]` | ゲーム用のプロジェクト、ゲームモードで閉じない窓、Steam のルール |
+| `[android_mode]` | Waydroid 連携の有効化と Android 用のプロジェクト |
 | `[session]` | ログイン時に前回の窓を開き直すか（`restore_on_login`） |
 | `[commands]` | ロック、polkit エージェント、ディスプレイ設定、スクリーンショットの保存先、バックライト |
 | `[bindings]` | キー割り当て。`"Super+B" = "spawn firefox"` や `"Super+D" = "files ~/Downloads"` のように書き、`"none"` で無効にします |

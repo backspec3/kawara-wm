@@ -215,6 +215,16 @@ Ending game mode leaves the closed projects closed. Reopen one when you need it 
 
 Steam game windows (`steam_app_*`) go to the game project even outside game mode, and KawaraWM switches to it. Steam's small windows, such as the friends list and settings, open floating. The windows to keep and the game project are set in `[game_mode]` in the configuration file.
 
+## Android mode
+
+Open **Settings → Android** and choose **Install Waydroid and add Android mode** to install both Waydroid and the Android image after administrator authentication. This is available on CachyOS and other Arch-based distributions, regular Fedora, and Debian or Ubuntu systems with Waydroid available in a configured repository. Choose **Use existing Waydroid** to link an initialized installation. On Bazzite, the settings page links to the host setup instructions.
+
+Once setup is complete, the Android icon appears beside the gamepad on the panel. Click it to open the Android home screen on project 8 by default. Click again to return to your previous project and keep Linux apps and the Android session running. You can also switch from the notification center. The Android settings page can install an APK, stop Android, or disable KawaraWM integration. To assign a shortcut, add a binding such as `"Super+Alt+A" = "android-mode"` under `[bindings]`.
+
+Install apps from the Android **Play Store** or select a local package in **Settings → Android → Install APK…** while Android is running. During initial setup, select **Include Google Play Store**. To change an existing standard image, stop Android, choose **Switch to an image with Google Play…**, then select **Android with Google Apps** in Waydroid's setup window. The settings page links to the official instructions if Google Play asks you to certify the device. [Waydroid's Play Protect certification instructions](https://docs.waydro.id/faq/google-play-certification)
+
+A nested River session on Bazzite with Distrobox requires the host to be able to connect to River's Wayland socket. See the [Android mode design](docs/android-mode.md) for platform details.
+
 ## Notifications
 
 KawaraWM is the notification server (`org.freedesktop.Notifications`) and shows notifications at the top right of the screen. Clicking one runs the app's default action, and × closes it. Notifications with buttons show them. Critical notifications stay until dismissed.
@@ -296,6 +306,7 @@ Main sections:
 | `[idle]` | Seconds until locking and until the screen turns off, locking before suspend |
 | `[night_light]` | Night light hours and color temperature |
 | `[game_mode]` | The game project, windows game mode keeps open, Steam rules |
+| `[android_mode]` | Waydroid integration and the Android project |
 | `[session]` | Whether the previous session's windows open again at login (`restore_on_login`) |
 | `[commands]` | Lock, polkit agent, display settings, screenshot folder, backlight |
 | `[bindings]` | Key bindings, such as `"Super+B" = "spawn firefox"` or `"Super+D" = "files ~/Downloads"`; `"none"` disables a key |

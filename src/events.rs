@@ -38,6 +38,7 @@ pub enum Event {
     },
     Error(String),
     Settings(crate::settings::Message),
+    Android(crate::android::Message),
     /// The configuration file was saved.
     ConfigChanged,
 }

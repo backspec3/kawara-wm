@@ -138,6 +138,7 @@ pub enum Control {
     AskPower(PowerAction),
     /// Panel button or menu row: start game mode (after a confirmation) or end it.
     GameMode,
+    AndroidMode,
     AskGameMode,
     StartGameMode,
     RunPower(PowerAction),
@@ -221,6 +222,7 @@ pub struct PanelState {
     pub dnd: bool,
     pub night_light: bool,
     pub game_mode: bool,
+    pub android_mode: Option<crate::android::MenuMode>,
 }
 
 type Rect = (i32, i32, i32, i32);
@@ -275,7 +277,9 @@ fn panel_buttons(
         }
     }
     let right = right - 6;
-    let step = ((right - 130 - 60) / PROJECT_COUNT as i32).clamp(12, 30);
+    let android_width = if state.android_mode.is_some() { 34 } else { 0 };
+    let mode_width = 34 + android_width;
+    let step = ((right - 130 - 60 - android_width) / PROJECT_COUNT as i32).clamp(12, 30);
     let mut x = 130;
     for project in 0..PROJECT_COUNT {
         if x + step > right {
@@ -284,13 +288,22 @@ fn panel_buttons(
         buttons.push(((x, 9, step - 3, 30), Control::Project(project)));
         x += step;
     }
-    if x + 40 <= right {
+    // Keep the mode buttons together when the layout button would take their space.
+    let layout_fits = x + 40 <= right;
+    let only_modes_fit =
+        android_width > 0 && x + mode_width <= right && x + 46 + mode_width > right;
+    if layout_fits && !only_modes_fit {
         buttons.push(((x + 6, 7, 30, 34), Control::Layout));
         x += 46;
     }
     if x + 34 <= right {
         buttons.push(((x, 7, 30, 34), Control::GameMode));
-        x += 40;
+        x += 34;
+        if android_width > 0 && x + android_width <= right {
+            buttons.push(((x, 7, 30, 34), Control::AndroidMode));
+            x += android_width;
+        }
+        x += 6;
     }
     let available = right - x - 6;
     let count = state.tasks.len() as i32;
@@ -672,6 +685,7 @@ struct Sources<'a> {
     night_light: Option<bool>,
     icons: &'a HashMap<String, Option<Rgba>>,
     game_mode: bool,
+    android_mode: Option<crate::android::MenuMode>,
 }
 
 /// What a popup shows, independent of its surface.
@@ -907,6 +921,15 @@ impl Menu {
                     Row::new(tr("Game mode"), Control::GameMode)
                         .style(RowStyle::Toggle(sources.game_mode)),
                 );
+                if let Some(mode) = sources.android_mode {
+                    use crate::android::MenuMode;
+                    let (label, style) = match mode {
+                        MenuMode::Available => (tr("Android mode"), RowStyle::Toggle(false)),
+                        MenuMode::Opening => (tr("Opening Android…"), RowStyle::Disabled),
+                        MenuMode::Active => (tr("Return to Linux"), RowStyle::Toggle(true)),
+                    };
+                    rows.push(Row::new(label, Control::AndroidMode).style(style));
+                }
                 rows.push(Row::new(
                     tr("Display settings…"),
                     Control::Settings(settings::Page::Display),
@@ -1093,6 +1116,7 @@ pub struct Desktop {
     pub can_hibernate: bool,
     pub night_light: Option<bool>,
     pub game_mode: bool,
+    pub android_mode: Option<crate::android::MenuMode>,
     exit_requested: bool,
 }
 
@@ -1142,6 +1166,7 @@ impl Desktop {
             can_hibernate: false,
             night_light: None,
             game_mode: false,
+            android_mode: None,
             exit_requested: false,
         };
         if let Err(error) = desktop.set_wallpaper(wallpaper) {
@@ -1442,6 +1467,7 @@ impl Desktop {
                 night_light: self.night_light,
                 icons: &self.icons,
                 game_mode: self.game_mode,
+                android_mode: self.android_mode,
             },
         )
     }
@@ -1464,6 +1490,7 @@ impl Desktop {
             night_light: self.night_light,
             icons: &self.icons,
             game_mode: self.game_mode,
+            android_mode: self.android_mode,
         }
     }
 
@@ -1887,6 +1914,7 @@ impl Desktop {
             night_light: self.night_light,
             icons: &self.icons,
             game_mode: self.game_mode,
+            android_mode: self.android_mode,
         };
         let Some(popup) = &mut self.popup else {
             return Ok(());
@@ -1946,6 +1974,7 @@ impl Desktop {
             night_light: self.night_light,
             icons: &self.icons,
             game_mode: self.game_mode,
+            android_mode: self.android_mode,
         };
         let Some(popup) = self.popup.as_mut() else {
             return Ok(());
@@ -2111,6 +2140,7 @@ impl Desktop {
             night_light: self.night_light,
             icons: &self.icons,
             game_mode: self.game_mode,
+            android_mode: self.android_mode,
         };
         let popup = self.popup.as_mut().filter(|popup| &popup.seat == id)?;
         if let MenuKind::Confirm(confirm) = popup.kind {
@@ -2420,6 +2450,26 @@ fn draw_panel(
                 image.rect((x + 11, y + 14, 1, 5), background);
                 image.rect((x + 18, y + 15, 2, 2), background);
                 image.rect((x + 20, y + 18, 2, 2), background);
+            }
+            Control::AndroidMode => {
+                use crate::android::MenuMode;
+                let (color, background) = match state.android_mode {
+                    Some(MenuMode::Active) => (palette().on_accent, palette().accent),
+                    Some(MenuMode::Opening) => (palette().accent, palette().button),
+                    _ => (palette().muted, palette().panel),
+                };
+                if background != palette().panel {
+                    image.rounded((x, y, w, h), 7, background);
+                }
+                // The Android robot head with antennae and two eyes.
+                for dy in 0..4 {
+                    image.rect((x + 8 + dy, y + 9 + dy, 2, 2), color);
+                    image.rect((x + 20 - dy, y + 9 + dy, 2, 2), color);
+                }
+                image.rounded((x + 5, y + 13, 20, 13), 7, color);
+                image.rect((x + 5, y + 20, 20, 5), color);
+                image.rounded((x + 10, y + 19, 3, 3), 1, background);
+                image.rounded((x + 17, y + 19, 3, 3), 1, background);
             }
             Control::Task(_) => {
                 // Task buttons are laid out in the same order as `state.tasks`.
@@ -3174,6 +3224,7 @@ impl Dispatch<wl_pointer::WlPointer, ObjectId> for Wm {
                         night_light: wm.desktop.night_light,
                         icons: &wm.desktop.icons,
                         game_mode: wm.desktop.game_mode,
+                        android_mode: wm.desktop.android_mode,
                     };
                     if let Some(popup) = wm.desktop.popup.as_mut() {
                         popup.advance(if value > 0.0 { 1 } else { -1 }, &sources);
@@ -3381,6 +3432,7 @@ mod tests {
             dnd: false,
             night_light: false,
             game_mode: false,
+            android_mode: None,
         }
     }
 
@@ -3388,15 +3440,45 @@ mod tests {
     fn panel_buttons_never_overlap() {
         for width in [120, 300, 520, 800, 1280, 3840] {
             for tasks in [0, 1, 5, 30] {
-                let buttons = panel_buttons(width, true, &state(tasks, true), 3);
-                for (index, ((x, y, w, h), control)) in buttons.iter().enumerate() {
-                    assert!(*x >= 0 && x + w <= width, "{width} {control:?}");
-                    for ((ox, oy, ow, oh), other) in &buttons[..index] {
-                        let apart = x + w <= *ox || ox + ow <= *x || y + h <= *oy || oy + oh <= *y;
-                        assert!(apart, "{width}/{tasks}: {control:?} overlaps {other:?}");
+                let mut state = state(tasks, true);
+                for android_mode in [None, Some(crate::android::MenuMode::Available)] {
+                    state.android_mode = android_mode;
+                    let buttons = panel_buttons(width, true, &state, 3);
+                    for (index, ((x, y, w, h), control)) in buttons.iter().enumerate() {
+                        assert!(*x >= 0 && x + w <= width, "{width} {control:?}");
+                        for ((ox, oy, ow, oh), other) in &buttons[..index] {
+                            let apart =
+                                x + w <= *ox || ox + ow <= *x || y + h <= *oy || oy + oh <= *y;
+                            assert!(apart, "{width}/{tasks}: {control:?} overlaps {other:?}");
+                        }
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn android_mode_adds_a_button_next_to_game_mode() {
+        let mut state = state(2, false);
+        let disabled = panel_buttons(1280, true, &state, 0);
+        assert!(!disabled
+            .iter()
+            .any(|(_, control)| *control == Control::AndroidMode));
+        state.android_mode = Some(crate::android::MenuMode::Available);
+        for width in [800, 1280] {
+            let buttons = panel_buttons(width, true, &state, 0);
+            assert!(
+                buttons.windows(2).any(|pair| {
+                    let [((game_x, _, game_w, _), game), ((android_x, _, _, _), android)] = pair
+                    else {
+                        return false;
+                    };
+                    *game == Control::GameMode
+                        && *android == Control::AndroidMode
+                        && android_x - game_x - game_w == 4
+                }),
+                "{width}"
+            );
         }
     }
 }
@@ -3472,6 +3554,7 @@ mod previews {
             dnd: false,
             night_light: true,
             game_mode: false,
+            android_mode: Some(crate::android::MenuMode::Available),
         };
         let status = Status {
             wifi: Some(true),
@@ -3613,6 +3696,7 @@ mod previews {
                 night_light: Some(true),
                 icons: &HashMap::new(),
                 game_mode: false,
+                android_mode: None,
             };
             let mut popup = Menu {
                 kind: kind.clone(),
