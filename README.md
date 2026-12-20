@@ -2,25 +2,29 @@
 
 [English](README.en.md) | 日本語
 
-> **開発中（アルファ版）です。** 設定項目や動作は予告なく変わることがあります。開発は Bazzite（Fedora 系）で行っていて、Arch 系と Ubuntu 系の手順はまだ実機で確かめていません。不具合や手順の誤りは [Issue](https://github.com/backspec3/kawara-wm/issues) で教えてください。サポートやバージョン間の互換性は保証しません。作者は社会人で、空いた時間に開発しているため、Issue への返事や修正に時間がかかることがあります。
+> **開発中（アルファ版）です。** 設定項目や動作は変わることがあります。作者が空いた時間に開発しているため、返事や修正には時間がかかることがあります。不具合や手順の誤りは [Issue](https://github.com/backspec3/kawara-wm/issues) で教えてください。
 
-KawaraWM は River 0.4系・0.5系で動く Rust 製のタイル型ウィンドウマネージャーです。起動すると各ディスプレイに壁紙とパネルが表示されます。パネルには、アプリ一覧、端末、プロジェクト番号、開いている窓の一覧、トレイ、クイック設定、バッテリー、時計、電源ボタンが並びます。
+KawaraWM は River 0.4 系・0.5 系で動く、Rust 製のタイル型ウィンドウマネージャーです。各ディスプレイに壁紙とパネルを表示します。ゲームモードや Waydroid との連携も利用できます。
 
-ディスプレイはすべて同じプロジェクトを表示します。起動時はプロジェクト1です。通常の窓はプロジェクト・ディスプレイごとに開いた順に自動配置されます。配置は「格子」「メイン＋スタック」「1 枚ずつ表示」から選べます。窓を開閉したり、別のプロジェクトやディスプレイへ送ったりすると、自動で並び直します。
+全ディスプレイで 1〜9 のうち同じプロジェクトを表示します。通常はプロジェクト 1 から始まり、ログイン時の復元を有効にすると前回の配置とプロジェクトに戻れます。窓はプロジェクトとディスプレイごとに自動で並び、配置は「格子」「メイン＋スタック」「1 枚ずつ表示」から選べます。
 
 ダイアログは親ウィンドウと同じプロジェクト・ディスプレイで、親の上に重ねて表示します。プロジェクトを切り替えてもアプリは起動したままで、戻るとそのプロジェクトの窓とフォーカスが復元されます。
 
+[起動](#起動) · [操作](#操作) · [ゲームモード](#ゲームモード) · [Android モード](#android-モード) · [プロジェクトセッション](#プロジェクトセッション) · [設定](#設定) · [開発](#開発)
+
 ## 起動
 
-ビルドには Rust と Cargo が必要です。実行には River、D-Bus のセッション用コマンド、Fontconfig とフォント、アプリ起動用の `gio`、ディスプレイ設定用の `wlr-randr` と `wdisplays` を使います。端末は `foot` など、インストール済みのものを自動で選びます。X11 アプリも使う場合は Xwayland をインストールします。
+ビルドには安定版の Rust と Cargo を使います。起動には、ウィンドウ管理を別プロセスに委ねる River（パッケージ名は `river`）と D-Bus のセッション用コマンドが必要です。キーボードやポインティングデバイスの設定と layer-shell 連携を使う場合は River 0.5 系を選んでください。 [River の公式案内](https://isaacfreund.com/software/river/)
 
-現在の Wayland デスクトップ内で起動する場合は、プロジェクトのルートで次を実行します。初回はリリースビルドを行います。
+パネルとメニューの描画には Fontconfig とフォントを使います。アプリの起動やファイルを開く操作には `gio`、ディスプレイの変更には `wlr-randr` を使います。`wdisplays` は詳細なディスプレイ設定を別ウィンドウで開く場合に使います。端末は `foot` などのインストール済みのものから選びます。X11 アプリを使う場合は Xwayland が必要です。
+
+既存の Wayland または X11 デスクトップ内で試す場合は、リポジトリのルートで次を実行します。スクリプトがリリースビルドと起動を行います。
 
 ```sh
 ./scripts/start-desktop --nested
 ```
 
-仮想出力を２つ作る場合は `WLR_WL_OUTPUTS=2 ./scripts/start-desktop --nested` を実行します。ネスト環境でホストがショートカットを処理する場合も、パネルのボタンを使えます。
+Wayland 内で仮想出力を 2 つ作る場合は `WLR_WL_OUTPUTS=2 ./scripts/start-desktop --nested` を実行します。ホストがショートカットを処理する場合は、ネストした画面のパネルから操作できます。ネスト起動には専用のセッション D-Bus を使います。
 
 River をホストにインストールした環境では、テキストコンソール（TTY）にログインして直接起動できます。
 
@@ -30,17 +34,27 @@ River をホストにインストールした環境では、テキストコン�
 
 ### インストールとログイン画面からの起動
 
+ユーザー用のインストールは管理者権限なしで行えます。
+
 ```sh
-./scripts/install                 # ~/.local にインストール（root 不要）
-sudo ./scripts/install /usr/local # ログイン画面（GDM・SDDM など）に「KawaraWM」を追加
-./scripts/install --uninstall     # 削除
+./scripts/install
+~/.local/bin/kawarawm-session
 ```
 
-`/usr/local` にインストールする場合は、先に自分のユーザーで `cargo build --release --locked` を実行してください。インストール後は TTY から `kawarawm-session` でも起動できます。ログイン画面から起動した場合は、ログインシェルの `PATH` を読み込むため、`~/.local/bin` や Homebrew にあるアプリも起動できます。
+ログイン画面から選べるようにするには、一般ユーザーでビルドしてから `/usr/local` にインストールします。
+
+```sh
+cargo build --release --locked
+sudo ./scripts/install /usr/local
+```
+
+ログイン画面で **KawaraWM** を選ぶか、TTY で `kawarawm-session` を実行します。ログイン画面から起動する場合は、ログインシェルの `PATH` を取り込みます。
+
+削除するときは、ユーザー用なら `./scripts/install --uninstall`、システム全体なら `sudo ./scripts/install --uninstall /usr/local` を実行します。
 
 ### Arch 系（Arch Linux・CachyOS・EndeavourOS など）
 
-River 0.5 系は公式リポジトリ（extra）にあります。必要なパッケージを入れ、自分のユーザーでビルドしてからインストールします。
+公式リポジトリの `river` を使います。インストール後に `river -version` でバージョンを確認できます。 [Arch Linux の River パッケージ](https://archlinux.org/packages/extra/x86_64/river/)
 
 ```sh
 sudo pacman -S --needed git rust river foot fontconfig noto-fonts noto-fonts-cjk \
@@ -59,7 +73,7 @@ sudo pacman -S --needed hyprlock grim slurp xdg-desktop-portal-wlr xdg-desktop-p
 
 更新するときは、`git pull` のあと `cargo build --release --locked` と `sudo ./scripts/install /usr/local` をもう一度実行します。
 
-pacman のパッケージとして入れることもできます。`packaging/arch` の PKGBUILD は GitHub の最新の `main` をビルドして `/usr` に入れ、ポータルと Xwayland も一緒に入れます。
+pacman で管理する場合は、[packaging/arch/PKGBUILD](packaging/arch/PKGBUILD) のあるディレクトリで一般ユーザーとしてビルドします。`kawarawm-git` は GitHub の既定ブランチからビルドして `/usr` に入り、ポータルと Xwayland も導入します。
 
 ```sh
 cd packaging/arch
@@ -70,12 +84,13 @@ makepkg -si
 
 ### Ubuntu 系（Ubuntu・Linux Mint・Pop!_OS など）
 
-Ubuntu の公式リポジトリには River がありません。River 0.5 系は [River のリポジトリ](https://codeberg.org/river/river) の手順に従ってソースからビルドし、`river -version` で確認してください。Rust はリポジトリの `cargo` が古い場合があるため、[rustup](https://rustup.rs) で入れます。
+`apt-cache policy river` でパッケージの候補を確認してください。対応版を取得できない環境では、River の手順に従って 0.5 系をソースから導入し、`river -version` で確認します。下の例では KawaraWM のビルドに rustup を使います。 [River のソースとビルド手順](https://codeberg.org/river/river) · [rustup](https://rustup.rs)
 
 ```sh
 sudo apt install git build-essential curl foot fontconfig fonts-noto-core fonts-noto-cjk \
-    libglib2.0-bin dbus wlr-randr wdisplays python3-gi gir1.2-gtk-4.0 xwayland
+    libglib2.0-bin dbus wlr-randr wdisplays python3-gi python3-gi-cairo gir1.2-gtk-4.0 xwayland
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+. "$HOME/.cargo/env"
 git clone https://github.com/backspec3/kawara-wm.git
 cd kawara-wm
 cargo build --release --locked
@@ -94,13 +109,16 @@ sudo apt install grim slurp xdg-desktop-portal-wlr xdg-desktop-portal-gtk policy
 
 ### Bazziteでネスト起動する場合
 
-River がホストにない場合は、Bazzite の Wayland セッションから Distrobox を使えます。次は Fedora 44 のコンテナでの例です。
+River がホストにない場合は、Bazzite の Wayland セッションから Distrobox を使えます。次は Fedora 44 のコンテナで、設定画面も使えるようにする例です。 [Fedora の River パッケージ](https://packages.fedoraproject.org/pkgs/river/river/)
 
 ```sh
 distrobox create --name river-dev --image registry.fedoraproject.org/fedora:44
 distrobox enter river-dev
-sudo dnf install cargo rustfmt river foot fontconfig google-noto-sans-vf-fonts glib2 dbus-daemon dbus-tools wlr-randr wdisplays
+sudo dnf install git cargo river foot fontconfig google-noto-sans-vf-fonts \
+    glib2 dbus-daemon dbus-tools wlr-randr wdisplays python3-gobject gtk4
 river -version
+git clone https://github.com/backspec3/kawara-wm.git
+cd kawara-wm
 ./scripts/start-desktop --nested
 ```
 
@@ -130,11 +148,11 @@ sudo apt install fonts-noto-cjk fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-f
 LC_ALL=ja_JP.UTF-8 KAWARAWM_IME=fcitx5 ./scripts/start-desktop --nested
 ```
 
-Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_CONFIG_HOME` が未設定の場合は `~/.config` を使います。**Ctrl＋Space** で Mozc を有効にすると、対応するアプリや Ptyxis の端末で日本語を入力できます。KawaraWM のアプリ検索欄はキーボードから直接文字を受け取ります。
+この起動方法では Fcitx 5 の設定を `$XDG_CONFIG_HOME/kawarawm/ime/`（通常は `~/.config/kawarawm/ime/`）に保存します。対応するアプリでは Fcitx 5 の切り替えキー（通常は **Ctrl＋Space**）で Mozc を使えます。KawaraWM のアプリ検索欄はキーボードから直接文字を受け取ります。 [Fcitx の導入手順](https://fcitx-im.org/wiki/Setup_Fcitx_5/en)
 
 ### 一緒に使うツール
 
-次のツールは必要な機能を使うときだけインストールしてください。ないときは、その操作で案内を表示します。
+必要な機能に応じて、次のツールをインストールします。
 
 | 機能 | ツール |
 | --- | --- |
@@ -144,8 +162,9 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | アプリの画面共有・スクリーンショット | `xdg-desktop-portal-wlr` と `xdg-desktop-portal-gtk` |
 | 管理者パスワードの確認 | `polkit-gnome` などの polkit エージェント（自動で起動） |
 | Wi-Fi・Bluetooth・音量 | `nmcli`・`bluetoothctl`・`wpctl` |
+| 明るさキー | 対応するバックライト。直接変更できない場合は `brightnessctl` を使います |
 
-通知、トレイ、クリップボード履歴、夜間モード、無操作時のロックと画面オフ、キーボードとタッチパッドの設定は KawaraWM が自分で行います。ログイン時には、パスワードを保管するサービス（oo7 または gnome-keyring）と polkit エージェントも起動します。
+ログイン時には、必要に応じてインストール済みのパスワード保管サービス（oo7 または gnome-keyring）や polkit エージェントを起動します。通知やトレイは KawaraWM が提供します。
 
 ## 操作
 
@@ -160,7 +179,7 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | Super＋Shift＋←→↑↓ | その方向の窓と場所を入れ替える |
 | Super＋Shift＋Enter | フォーカス中の窓をメインの位置に移す |
 | Super＋Tab、またはパネルの配置アイコン | 格子 → メイン＋スタック → 1 枚ずつ表示 の順に配置を切り替える |
-| Super＋Ctrl＋← / → | メインの窓の幅を狭く / 広くする |
+| Super＋Ctrl＋← / → | メイン＋スタックに切り替え、メインの窓の幅を狭く / 広くする |
 | Super＋Shift＋Space | フォーカス中の窓を浮かせる / タイルに戻す |
 | Super＋Alt＋Tab | 現在のプロジェクトの窓を順に切り替える |
 | パネルの **1〜9** または Super＋Alt＋1〜9 | 全ディスプレイのプロジェクトを切り替える |
@@ -173,19 +192,20 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 | Super＋F | パネルの下まで最大化する。再度押すとタイル配置や元の大きさに戻る |
 | Super＋F11 | 全画面表示を切り替える |
 | タイル配置の窓をタイトルバーか Super＋左ドラッグで掴んで離す | 離した位置の窓と場所を入れ替える。別のディスプレイの上で離すと、そのディスプレイへ移す |
-| 浮かせた窓を Super＋左ドラッグ | 窓を動かす |
+| 浮かせた窓を Super＋左ドラッグ | 窓を動かす。別のディスプレイで離すと、そのディスプレイへ移す |
 | タイル間のすき間を左ドラッグ | 格子とメイン＋スタックで、隣り合う列や、同じ列の上下の窓の比率を変える |
-| Super＋Shift＋左ドラッグ | 格子やメイン＋スタックでは、ポインターに近いタイル境界を動かす。浮いている窓では窓の大きさを変える |
+| Super＋Shift＋左ドラッグ | 格子やメイン＋スタックでは、ポインターに近いタイル境界を動かす。共有境界のないタイルは浮かせて大きさを変える。浮いている窓もリサイズできる |
 | タイトルバーや窓の端をドラッグ | ダイアログと浮かせた窓を動かす・大きさを変える |
 | Super＋Q、または窓の上で Super＋右クリック | アプリに通常の閉じる要求を送る |
 | Super＋E | ファイルマネージャーでホームフォルダーを開く |
 | Super＋L | 画面をロックする |
-| Ctrl＋Alt＋Delete、またはパネル右端の電源ボタン | 電源メニュー（ロック・ログアウト・サスペンド・再起動・シャットダウン） |
-| 時計、または Super＋N | 通知センター（通知の履歴、通知を表示しない、夜間モード、ディスプレイ設定、設定ファイル） |
+| Ctrl＋Alt＋Delete、またはパネル右端の電源ボタン | 電源メニューを開く。ハイバネートは利用可能な環境に表示する |
+| 時計、または Super＋N | 通知センターを開く。通知の履歴、表示設定、ゲームモード、Android モードなどを操作する |
+| 歯車、または Super＋, | KawaraWM 設定を開く |
 | Super＋Shift＋N | 表示中の通知をすべて閉じる |
 | Super＋V | クリップボードの履歴 |
-| Print / Shift＋Print / Alt＋Print / Super＋Shift＋S | 画面全体 / 範囲 / フォーカス中の窓 / 範囲 のスクリーンショット |
-| 音量キー・マイクミュートキー | 音量を変えて画面に表示する |
+| Print / Shift＋Print / Alt＋Print / Super＋Shift＋S | 対象のディスプレイ / 選択範囲 / フォーカス中の窓 / 選択範囲を撮影する |
+| 音量キー・マイクミュートキー | 出力音量やミュート状態を変更し、結果を画面に表示する |
 | 明るさキー | 画面の明るさを変えて画面に表示する |
 | 再生・次・前・停止キー | 再生中のメディアプレーヤーを操作する |
 | Super＋Alt＋N | 夜間モードを切り替える |
@@ -196,64 +216,82 @@ Fcitx 5 の設定は `$XDG_CONFIG_HOME/kawarawm/ime/` に保存します。`XDG_
 
 `Super` は Windows ロゴキーです。キー割り当ては設定ファイルで変えられます。出力の接続を解除すると、その出力の窓は残っている出力に移ります。
 
-XWayland（X11）で動くアプリは、タイトルバーや窓の端をドラッグしても動きません。distrobox の中の Electron アプリなどが当てはまります。River がこうしたアプリからの移動・リサイズの要求を受け付けないためです。Super＋左ドラッグで動かし、Super＋Shift＋左ドラッグで大きさを変えてください。
+Xwayland（X11）などでタイトルバーや窓の端から操作できない場合も、Super＋左ドラッグで移動し、Super＋Shift＋左ドラッグでリサイズできます。
 
-プロジェクトを切り替えると、窓が短くスライドしながら手前と奥を入れ替えます。番号を直接選ぶと、1〜9 の輪の上で近い方向に動きます。全画面表示の窓があるプロジェクトとの切り替えは即時です。
+アニメーションを有効にしていると、プロジェクトの切り替え時に窓が短くスライドします。番号を直接選ぶと、1〜9 の輪の上で近い方向に動きます。全画面表示の窓があるプロジェクトとの切り替えは即時です。
 
 ## パネル
 
-- **窓の一覧**: 表示中のプロジェクトの窓をタイトルで並べます。フォーカス中の窓は下線で示します。
-- **プロジェクト番号**: 窓があるプロジェクトは枠付きで表示します。別のプロジェクトのアプリから通知が届くと、番号の下に印が付きます。
-- **トレイ**: StatusNotifierItem に対応したアプリ（`nm-applet --indicator`、Steam、Discord など）のアイコンを表示します。左クリックで開き、右クリックでメニュー、中クリックで副動作を行います。PNG のアイコンだけを表示し、SVG だけのアイコンは頭文字で表示します。
-- **バッテリー**: ノート PC では残量と充電中を表示します。クリックで電源メニューを開きます。
-- **時計**: 未読の通知があると点が付き、夜間モード中は橙色の点が付きます。
+- **窓の一覧**は、表示中のプロジェクトの窓をタイトルで示します。フォーカス中の窓には下線が付きます。
+- **プロジェクト番号**には、窓があると枠が付き、別のプロジェクトのアプリから通知が届くと番号の下に印が付きます。
+- **トレイ**は StatusNotifierItem に対応しています。アプリから受け取った画像やアイコンテーマの PNG・SVG を表示し、画像が見つからなければ頭文字を表示します。左クリックで開き、右クリックでメニュー、中クリックで副動作を行います。
+- **バッテリー**には残量と充電状態が表示されます。クリックすると電源メニューを開きます。
+- **時計**には未読通知や夜間モードの印が付きます。
 
 ## ゲームモード
 
-パネルのゲームパッドのアイコン、Super＋Alt＋G、または通知センターの **ゲームモード** から始めます。確認のあと、Steam・ゲームの窓・ゲームランチャー（Heroic、Lutris）以外の窓があるプロジェクトをすべて保存し、そのアプリに通常の終了を求めます。未保存の文書の確認は各アプリに任せます。そのあとゲーム用のプロジェクト（既定は 9）を表示します。ゲームモード中に開いた窓はタイル化せず、アプリが決めた大きさで浮かせて開きます（タイルの大きさを指定すると起動しないゲームがあるためです）。
+パネルのゲームパッド、Super＋Alt＋G、または通知センターの **ゲームモード** から始めます。確認後、閉じる対象の窓だけをプロジェクトごとに保存し、保存できた窓に通常の終了を求めます。既定では Steam、Steam のゲーム、Gamescope、Heroic、Lutris の窓を開いたままにします。Android 連携を有効にしている場合は Waydroid も対象から外れます。
 
-ゲームモードを終えても、閉じたプロジェクトは閉じたままです。必要なときにプロジェクト番号を右クリックし、**保存したプロジェクトを復元** で開き直します。
+開始後はゲーム用のプロジェクト（既定は 9）を表示します。モード中に開いた窓は、個別ルールで指定した場合を除いて、アプリが決めた大きさで浮かせます。終了後に閉じた窓を開き直すには、プロジェクト番号を右クリックして **保存したプロジェクトを復元** を選びます。
 
-Steam のゲームの窓（`steam_app_*`）は、ゲームモードでなくてもゲーム用のプロジェクトに置かれ、そのプロジェクトに切り替わります。フレンドリストや設定など Steam の小さな窓は浮かせて開きます。閉じない窓やゲーム用のプロジェクトは設定ファイルの `[game_mode]` で変えられます。
+`[game_mode]` の `steam_rules` は既定で有効です。Steam のゲーム（`steam_app_*`）をゲーム用プロジェクトに置いて切り替え、フレンドリストなど Steam の小さな窓を浮かせます。閉じずに残すアプリは `keep`、ゲーム用プロジェクトは `project`、ゲームを開くディスプレイは `output` と `app_ids` で設定します。専用 Android 表示を開いている場合は、先に Linux に戻ってからゲームモードを始めます。
 
 ## Android モード
 
-**設定 → Android** で **Waydroid をインストールして Android モードを追加** を押すと、管理者認証を経て Waydroid 本体と Android イメージを導入します。CachyOS・Arch 系、通常版 Fedora、設定済みのリポジトリから Waydroid を取得できる Debian・Ubuntu 系に対応しています。**Ubuntu 22.04・24.04・26.04 LTS** でパッケージが見つからない場合は、確認後に署名付きの公式 Waydroid リポジトリを追加し、そのまま導入します。セットアップ済みなら **既存の Waydroid を使う** を選べます。Fedora Atomic や Bazzite ではホスト側で Waydroid を準備します。 [Waydroid の環境別導入手順](https://docs.waydro.id/usage/install-on-desktops)
+**設定 → Android** を開き、検出状態に合わせて操作します。
+
+| Waydroid の状態 | 操作 |
+| --- | --- |
+| 未導入 | **Waydroid をインストールして Android モードを追加** で、管理者認証を経て本体とイメージを導入します |
+| 本体は導入済みでイメージの準備が必要 | **Android モードを追加** でイメージを準備します |
+| セットアップ済み | **既存の Waydroid を使う** で連携を有効にします |
+
+自動導入は CachyOS・Arch 系、通常版 Fedora、および設定済みの APT リポジトリから Waydroid を取得できる Debian・Ubuntu 系で使えます。Ubuntu 22.04・24.04・26.04 LTS は、パッケージが見つからないときに確認を経て署名付きの Waydroid リポジトリを追加できます。Fedora Atomic と Bazzite では先にホスト側で Waydroid を準備します。 [Waydroid の環境別導入手順](https://docs.waydro.id/usage/install-on-desktops) · [Bazzite のセットアップガイド](https://docs.bazzite.gg/Installing_and_Managing_Software/Waydroid_Setup_Guide/)
 
 追加すると、パネルのゲームパッドの右隣に Android アイコンが表示されます。
 
-- **左クリック**で、専用プロジェクト（既定は 8）に Android のホーム画面を表示します。もう一度左クリックすると、操作していたプロジェクトに戻ります。ウィンドウ表示で開いていた Android の窓も、専用表示に切り替える前にその窓があったプロジェクトに戻ります。
+- **左クリック**で、専用プロジェクト（既定は 8）に Android のホーム画面を最大化して表示します。もう一度左クリックすると、操作していたプロジェクトに戻ります。ウィンドウ表示で開いていた Android の窓も、専用表示に切り替える前にその窓があったプロジェクトに戻ります。
 - **右クリック → ウィンドウで開く**で、Android のホーム画面を Linux アプリと同じプロジェクトに並べます。専用表示中に選ぶと、元のプロジェクトへ Android の窓を移します。**設定 → Android → ウィンドウで開く**からも同じ操作ができます。
 - **別のプロジェクトへ移動**するには、パネルの Waydroid のウィンドウ項目を右クリックして移動先を選ぶか、Waydroid にフォーカスして **Super＋Alt＋Shift＋1〜9** を押します。専用表示から送ると、移動先のプロジェクトで通常のウィンドウとして表示されます。
 - **別のモニターへ移動**するには、**Alt＋左ドラッグ**で Waydroid を掴み、移動先のモニターで離します。専用表示は続き、最大化・全画面は移動先の画面サイズに合わせます。最大化・全画面の窓を同じモニターで離すと、元の位置とサイズに戻ります。**Super＋Alt＋M** でも次のモニターへ送れます。浮いた窓の大きさは **Alt＋Shift＋左ドラッグ**で調整できます。
 
-表示を切り替えても、Linux アプリと Android セッションは開いたままです。専用表示は通知センターからも切り替えられます。キーを割り当てるには `[bindings]` に `"Super+Alt+A" = "android-mode"` などを追加します。**設定 → Android** から Android の停止や KawaraWM 連携の無効化もできます。
+表示を切り替えても、Linux アプリと Android セッションは開いたままです。専用表示は通知センターからも切り替えられます。専用プロジェクトの番号は **設定 → Android** で変更できます。キーを割り当てるには `[bindings]` に `"Super+Alt+A" = "android-mode"` などを追加します。
 
-初回導入では **Google Play ストアを含める** と **Linux と同じ表示言語を使う** が既定で選ばれます。日本語の Linux セッションでは、新規イメージの初期言語に日本語を指定します。あとから **Android の言語設定を開く** で変更できます。アプリは **Play ストア**、または Android 起動中に **設定 → Android → APK をインストール…** から追加できます。既存の標準イメージを切り替える場合は、Android を停止し、**Google Play 付きイメージに切り替え…** から Waydroid を開き、**Android with Google Apps** を選びます。Play Protect の認証を求められた場合は、設定画面から公式手順を開けます。 [Waydroid の Play Protect 認証手順](https://docs.waydro.id/faq/google-play-certification)
+自動導入では **Google Play ストアを含める** が既定で選ばれます。Linux のロケールを取得できる場合は **Linux と同じ表示言語を使う** も選ばれます。あとから **Android の言語設定を開く** で変更できます。アプリは Play ストア、または Android 起動中に **APK をインストール…** から追加できます。
+
+既存の標準イメージを切り替える場合は、Android を停止し、**Google Play 付きイメージに切り替え…** から Waydroid を開いて **Android with Google Apps** を選びます。イメージの入れ替え前には、必要な Android データをバックアップしてください。Play Protect の認証手順は設定画面から開けます。 [Waydroid の Play Protect 認証手順](https://docs.waydro.id/faq/google-play-certification)
 
 初回起動後は、Android の IPv4 アドレス取得、DNS 名前解決、外部 HTTPS を確認します。起動中は **Android の接続を確認** から再確認できます。Linux 側の接続が正常で、UFW または firewalld が有効な環境では、Android 側に接続トラブルがあると **Waydroid の通信を許可…** が表示されます。内容を確認して適用すると、Waydroid 用のルールを保存して再確認します。 [Waydroid のネットワーク設定](https://docs.waydro.id/debugging/networking-issues)
 
-Bazzite ＋ Distrobox でネスト起動する場合は、ホストから River の Wayland ソケットに接続できることが必要です。導入環境ごとの方針は [Android モードの設計](docs/android-mode.md) を参照してください。
+セッションを終了するには **Android を停止** を選びます。**KawaraWM 連携を無効化** はパネルや通知センターの Android 操作を隠し、Waydroid のアプリやデータを保持します。別のデスクトップで Waydroid が動いている場合は、設定に接続先の状態が表示されます。
+
+Bazzite ＋ Distrobox では、ホストからネストした River の Wayland ソケットに接続できることが必要です。接続診断とファイアウォール設定は、対応する Linux ホスト上のセッションで利用できます。 [Android モードの設計](docs/android-mode.md)
 
 ## 通知
 
-KawaraWM は通知サーバー（`org.freedesktop.Notifications`）として動き、通知を画面右上に表示します。クリックするとアプリの既定の動作を行い、× で閉じます。ボタン付きの通知はボタンも表示します。緊急の通知は自動では消えません。
+KawaraWM は通知サーバー（`org.freedesktop.Notifications`）として動き、通知を右上に最大 4 件表示します。既定の動作がある通知はクリックで実行でき、× で閉じられます。緊急の通知には自動で消えるまでの時間を設定しません。
 
-通知センターで「通知を表示しない」をオンにすると、緊急以外の通知は履歴にだけ残ります。
+通知センターから最大 50 件の履歴を確認・消去できます。**通知を表示しない** をオンにすると、新しい通常の通知は履歴に回ります。緊急通知や音量などの操作結果は引き続き表示されます。
+
+夜間モードは通知センターまたは Super＋Alt＋N で切り替えられます。自動切り替えは `[night_light]` の `enabled`、`start`、`end` で設定し、`temperature` で色温度を指定します。利用には River のガンマ制御が必要です。
 
 ## 画面ロックと電源
 
-既定のロック画面は hyprlock で表示します。KawaraWM が壁紙をぼかして暗くし、hyprlock 用の設定を自動生成します。自分の hyprlock 設定を使う場合は、KawaraWM の設定ファイルで `[commands]` の `lock = "hyprlock"` を指定します。以前のロックコマンドを明示的に設定していた場合は、その行を削除すると新しい既定の設定に切り替わります。 [hyprlock の設定リファレンス](https://wiki.hypr.land/hypr-ecosystem/user/hyprlock/)
+既定のロック画面は hyprlock で表示します。KawaraWM が壁紙をぼかして暗くし、hyprlock 用の設定を生成します。自分の hyprlock 設定を使う場合は `[commands]` に `lock = "hyprlock"` を指定します。既定のロック画面に切り替えるには `lock` の行を削除します。 [hyprlock の設定リファレンス](https://wiki.hypr.land/hypr-ecosystem/user/hyprlock/)
 
-- 一定時間操作がないと画面をロックし、さらに時間がたつと画面を消します。全画面表示の窓がある間と、アプリが `org.freedesktop.ScreenSaver` で抑止している間は行いません。
-- サスペンドの前に画面をロックします（logind を使います）。`loginctl lock-session` でもロックできます。
-- 電源メニューのログアウト・再起動・シャットダウンは確認してから実行します。
+- 標準では操作が途切れてから 5 分でロックし、10 分でディスプレイを消します。`[idle]` で秒数を変更でき、`0` で個別に無効化できます。表示中の全画面ウィンドウや `org.freedesktop.ScreenSaver` の抑止がある間はタイマーを止めます。
+- 標準では logind を使ってサスペンド前にロックします。`loginctl lock-session` でもロックできます。
+- 電源メニューのログアウト・再起動・シャットダウンには確認が入ります。ログアウトは River のセッション終了機能を使い、サスペンドなどの電源操作には logind が必要です。
 
 ## クリップボード履歴
 
-コピーしたテキストを最大 50 件記録します。Super＋V で一覧を開き、選ぶと再びコピーされます。パスワードマネージャーが秘密として渡したテキストは記録しません。履歴はメモリーにだけあり、ログアウトすると消えます。
+コピーしたテキストをメモリーに最大 50 件保持します。Super＋V で履歴を開き、選んだ項目をコピーし直すか、**履歴を消去** で消せます。パスワードマネージャーが秘密としてマークしたテキストは履歴から除外します。River が `ext-data-control-v1` を提供する環境で利用できます。
 
-スクリーンショットは `~/Pictures/Screenshots`（`XDG_PICTURES_DIR` に従います）に保存し、画像をクリップボードにもコピーします。通知をクリックすると画像を開きます。
+## スクリーンショット
+
+Print はポインターがあるディスプレイを撮影します。ポインターから選べないときは、フォーカス中の窓のディスプレイや既定のディスプレイを使います。Shift＋Print または Super＋Shift＋S で範囲を選び、Alt＋Print でフォーカス中の窓の範囲を撮影します。
+
+画像は `XDG_PICTURES_DIR` の `Screenshots` フォルダー（通常は `~/Pictures/Screenshots`）に PNG で保存します。保存先は `[commands]` の `screenshot_dir` で変更できます。クリップボード連携が使えるときは画像もコピーします。保存通知をクリックすると画像を開けます。
 
 ## ウェブアプリ（PWA）
 
@@ -263,7 +301,7 @@ Chrome・Chromium 系ブラウザーでウェブアプリをインストール�
 - **Shift＋Enter または右クリック**で、別のプロジェクトにある同じ PWA を手前に出します。複数のプロジェクトに開いているときは、最後に手前に出した窓に移ります。
 - **プロジェクトの保存と復元**では、登録済みのウェブアプリとブラウザープロファイルを識別します。足りない窓は同じ登録から起動します。
 
-Flatpak 版も、ブラウザーがデスクトップへの登録を完了すると一覧に表示されます。Chrome のパッケージが登録時に権限を求める場合、対象は `~/.local/share/applications` と `~/.local/share/icons` です。[Flextop の仕様](https://github.com/refi64/flextop#readme)
+Flatpak 版も、ブラウザーがデスクトップへの登録を完了すると一覧に表示されます。ランチャーはユーザー用とシステム用の Flatpak エクスポート先も検索します。ブラウザー側のデスクトップ登録については Flextop を参照してください。 [Flextop の仕様](https://github.com/refi64/flextop#readme)
 
 窓の再利用と配置の復元には、ブラウザーで PWA を独立したウィンドウとして開く設定が必要です。旧式のウィンドウ識別子からは、同じ PWA の登録が一つの場合にプロファイルを特定できます。
 
@@ -275,44 +313,46 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 
 **保存したプロジェクトを復元** で、開いている同じアプリの窓を再利用し、足りない窓のアプリを起動します。KawaraWM を再起動したあとも、同じ操作で復元できます。保存時のモニターが外れている場合は、接続中のモニターにタイル配置します。
 
-保存先は `$XDG_STATE_HOME/kawarawm/project-N.json` です。未設定の場合は `~/.local/state/kawarawm/` を使います。ウィンドウの識別情報や起動方法がないアプリ、複数ウィンドウの起動要求に応えないアプリは、復元結果に未復元として表示されます。ファイル、ブラウザーのタブ、端末内のコマンドは各アプリの復元機能に依存します。
+保存先は `$XDG_STATE_HOME/kawarawm/project-N.json` です。未設定の場合は `~/.local/state/kawarawm/` を使います。保存するのはアプリの識別情報と配置です。開いていたファイルやタブの復元は各アプリが行います。識別や起動ができなかった窓は、復元結果に未復元として表示されます。
 
 ### 自動保存とログイン時の復元
 
 すべてのプロジェクトの配置は、窓を開く・閉じる・動かすなどの変化があると、その 30 秒後に自動で保存します。その間の変化はまとめて保存し、変化がない間は何もしません。パネルの電源メニューからログアウト・再起動・シャットダウンを選んだときは、その時点の配置を保存します。保存先は `$XDG_STATE_HOME/kawarawm/autosave.json` で、**配置を保存** で保存したプロジェクトとは別のファイルです。
 
-設定ファイルの `[session]` に `restore_on_login = true` と書くと、ログイン時に前回の窓を開き直します。窓のあったプロジェクトを順に復元し、最後に前回表示していたプロジェクトに切り替えます。既定では復元しません。設定画面の **セッション** ページでも切り替えられます。KawaraWM が異常終了して起動し直した場合は、これとは関係なく窓の位置を元に戻します。
+**設定 → セッション → ログイン時に前回の窓を開き直す**、または `[session]` の `restore_on_login = true` で有効にします。既定ではオフです。窓のあったプロジェクトを順に復元し、最後に前回表示していたプロジェクトに切り替えます。連携中の Waydroid の窓は自動保存から外れます。異常終了後に、River が保持している窓の配置を戻す機能は [ログとクラッシュ時の復旧](#ログとクラッシュ時の復旧) を参照してください。
 
 ## クイック設定
 
 - **Wi-Fi** は NetworkManager の `nmcli` でオン・オフ、ネットワークの再検索と接続を行います。新しい暗号化ネットワークでは端末にパスワード入力を表示します。詳細設定には `nm-connection-editor` を使います。
 - **Bluetooth** は BlueZ の `bluetoothctl` でオン・オフと、ペアリング済み機器の接続・切断を行います。新規ペアリングは Blueman の `blueman-manager` で行います。
-- **音量** は WirePlumber の `wpctl` で、音量スライダー、ミュート、既定の出力先の切り替えを操作できます。スライダーは左右キーでも調整できます。アプリごとの音量は `pavucontrol` で調整します。
+- **音量** は WirePlumber の `wpctl` で、既定の出力先の切り替え、音量調整とミュートができます。スライダーは左右キーでも調整できます。入力デバイスは **設定 → サウンド**、アプリごとの音量は `pavucontrol` で調整します。
 
 設定アプリは個別にインストールできます。Distrobox から起動する場合は、使うコマンドをコンテナ内にもインストールし、ホストのシステム D-Bus や PipeWire にアクセスできる状態で起動してください。
 
 ## 設定
 
-パネルの歯車または **Super＋,** で **KawaraWM 設定**を開きます。デスクトップを右クリックして **壁紙を変更…** を選ぶと、壁紙ページを直接開けます。設定画面には Python 3、PyGObject、GTK 4 が必要です。
+パネルの歯車または **Super＋,** で **KawaraWM 設定**を開きます。デスクトップを右クリックして **壁紙を変更…** を選ぶと、壁紙ページを直接開けます。設定画面には Python 3、PyGObject、GTK 4 が必要です。ディスプレイのプレビューは PyGObject の Cairo バインディングを使います。 [Ubuntu の Cairo バインディング](https://packages.ubuntu.com/noble/python3-gi-cairo)
 
-- **壁紙**：PNG・JPEG を選択し、表示方法を指定してデスクトップ上でプレビューできます。適用で保存し、プレビューだけの場合は終了時に元に戻ります。パネルとメニューの配色（ダーク・ライト）もここで選べます。
-- **ディスプレイ**：通知センターの **ディスプレイ設定…** からも開けます。接続中のディスプレイをプレビュー上でドラッグして並べ、解像度とリフレッシュレート、倍率、回転、位置、オン・オフを変更できます。**適用** で設定ファイルの `[[output]]` に保存し、すべてのディスプレイをまとめて `wlr-randr` で反映します。15 秒以内に **維持する** を押さないと元に戻ります。**詳細なディスプレイ設定…** は `[commands]` の `display_settings`（既定は `wdisplays`）を開きます。
-  - **プライマリーディスプレイ** は新しいウィンドウの既定の配置先です。**ゲームの起動先** はゲームモードのオン・オフにかかわらず、既定では `steam_app_*` と `gamescope*` のウィンドウに適用されます。ほかのゲームは `[game_mode]` の `app_ids` に追加できます。**自動** を選ぶか、指定したディスプレイが使えない場合は、通常の配置先に開きます。個別の `[[rule]]` の `output` が優先されます。
-- **フォント**：インストール済みのフォントからパネルとランチャーの書体を選べます。プレビューで日本語も確認できます。
-- **サウンド**：入出力先、音量、ミュートを操作すると即時反映します。詳細設定は `pavucontrol` で開きます。
-- **キーボード**：配列、Num Lock、リピートを編集できます。入力デバイス設定には対応する River 0.5 系が必要です。
-- **ショートカット**：Super＋F1 で直接開けます。有効なキーと動作を一覧で確認・検索できます。キーを編集して **適用** を押すと設定に保存されます。River 0.4 系でも使えます。
+- **壁紙**では PNG・JPEG や内蔵の壁紙、表示方法を選べます。デスクトップ上でプレビューし、**適用**で保存します。ダーク・ライトの配色は選んだ時点で反映・保存されます。
+- **ディスプレイ**は通知センターの **ディスプレイ設定…** からも開けます。プレビュー上で画面を並べ、解像度、リフレッシュレート、倍率、回転、位置、オン・オフを変更できます。**適用**で `[[output]]` に保存し、`wlr-randr` で反映します。画面構成を変更した場合は 15 秒以内に **維持する** を押してください。**詳細なディスプレイ設定…** は `[commands]` の `display_settings`（既定は `wdisplays`）を開きます。
+  - **プライマリーディスプレイ** は新しい窓の既定の配置先です。**自動**の場合は、通常ポインターのあるディスプレイを使います。**ゲームの起動先** はゲームモードにかかわらず `[game_mode]` の `app_ids`（既定は `steam_app_*` と `gamescope*`）に一致する窓に適用します。ゲームの起動先が使えない場合は通常の配置に戻ります。個別の `[[rule]]` の `output` が優先されます。
+- **フォント**ではパネルとランチャーの書体を選び、日本語の表示もプレビューできます。
+- **サウンド**では入出力先、音量、ミュートを即時変更できます。詳細設定は `pavucontrol` で開きます。
+- **キーボード**では配列、バリアント、オプション、Num Lock、リピートを編集できます。入力デバイスの設定には対応する River 0.5 系が必要です。タッチパッドとマウスの設定は TOML で編集します。
+- **セッション**ではログイン時のウィンドウ復元を切り替えます。
+- **Android** では Waydroid の導入・連携、専用プロジェクトの変更、起動と停止を行います。
+- **ショートカット**は Super＋F1 で直接開けます。有効なキーと動作を検索し、編集して **適用** で保存できます。River 0.4 系でも使えます。
 
 設定ファイルは `$XDG_CONFIG_HOME/kawarawm/config.toml`（通常は `~/.config/kawarawm/config.toml`）です。通知センターの **設定ファイルを編集…** を選ぶと、説明付きの見本を作って開きます。見本は [data/config.toml](data/config.toml) にもあります。保存すると自動で読み込み直します。Super＋Alt＋R でも再読み込みできます。書き方に誤りがあると通知で知らせます。保存時の自動の読み込みでは、直すまで今の設定のまま動きます。Super＋Alt＋R やログイン時に誤りがあると、既定値で動きます。
 
-主な項目:
+設定ファイルの主な項目です。
 
 | セクション | 内容 |
 | --- | --- |
 | `autostart` | ログイン時に起動するコマンドの一覧。`~/.config/autostart` などの XDG 自動起動にも対応します |
-| `[general]` | 端末、ファイルマネージャー、アニメーション、既定の配置、窓の間隔、メインの幅、12 時間表示 |
+| `[general]` | 端末、ファイルマネージャー、アニメーション、既定の配置、窓の間隔、メインの幅、12 時間表示、既定のキー割り当て、XDG 自動起動 |
 | `[appearance]` | 配色（`theme = "dark"` または `"light"`）、フォント、壁紙（PNG・JPEG）と表示方法、枠の太さと色、カーソルテーマ |
-| `[keyboard]` | キー配列（`"jp,us"` のように複数可）、オプション、キーリピート、NumLock。配列を書かなければ、システムの配列（`localectl` で設定したもの）を使います |
+| `[keyboard]` | キー配列（`"jp,us"` のように複数可）、バリアント、モデル、オプション、キーリピート、Num Lock。配列関連の項目を省略すると、`XKB_DEFAULT_*` やシステムのキーマップを参照します |
 | `[touchpad]`・`[mouse]` | タップ、ナチュラルスクロール、入力中の無効化、加速、クリック方法、スクロール速度 |
 | `[idle]` | ロックまでと画面オフまでの秒数、サスペンド前のロック |
 | `[night_light]` | 夜間モードの時間帯と色温度 |
@@ -325,23 +365,25 @@ Flatpak 版も、ブラウザーがデスクトップへの登録を完了する
 | `[[rule]]` | 窓ごとのルール。`app_id`・`title`（`*` が使えます）で選び、プロジェクト、ディスプレイ、浮かせる、最大化、全画面、大きさを指定します |
 | `[[output]]` | ディスプレイのオン・オフ、解像度・倍率・位置・回転。`wlr-randr` で適用します。設定画面のディスプレイページでも編集できます |
 
-環境変数 `KAWARAWM_TERMINAL`・`KAWARAWM_FILE_MANAGER`・`KAWARAWM_FONT`・`KAWARAWM_ANIMATIONS=0` は設定ファイルより優先します。
+`KAWARAWM_CONFIG` で設定ファイルの場所を変更できます。`KAWARAWM_TERMINAL`・`KAWARAWM_FILE_MANAGER`・`KAWARAWM_FONT` は対応する設定より優先し、`KAWARAWM_ANIMATIONS=0` でアニメーションを無効にします。
 
 ## ログとクラッシュ時の復旧
 
-ログは `$XDG_STATE_HOME/kawarawm/kawarawm.log`（通常は `~/.local/state/kawarawm/kawarawm.log`）に書きます。大きくなると `kawarawm.log.old` に切り替えます。ネスト起動では端末に表示します。
+ログは `$XDG_STATE_HOME/kawarawm/kawarawm.log`（通常は `~/.local/state/kawarawm/kawarawm.log`）に書きます。サイズの上限に達すると直前のログを `kawarawm.log.old` に移します。`KAWARAWM_LOG` に別のパスや `stderr` を指定できます。ネスト起動の既定は `stderr` です。
 
-KawaraWM が異常終了すると、起動スクリプトがすぐに起動し直します。River はその間も窓を保持しているので、アプリは閉じません。再起動した KawaraWM は、各窓のプロジェクト、ディスプレイ、並び順、浮かせた窓の位置を元に戻します。15 秒以内に 3 回続けて異常終了した場合はセッションを終了します。
+KawaraWM が異常終了すると、起動スクリプトが再起動します。River が保持している窓は、記録されていたプロジェクト、ディスプレイ、タイル順、浮かせた窓の位置とサイズなどを復元します。起動から 15 秒未満での異常終了が 3 回続くと、スクリプトはセッションを終了します。
 
 ## 開発
 
 ```sh
-cargo test                  # 単体テスト
+cargo fmt --check
+cargo clippy --all-targets --locked -- -D warnings
+cargo test --locked
 ./scripts/smoke-test        # River を画面なしで起動し、窓の配置・通知・トレイ・再起動を確かめる
 KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored   # パネルやメニューを PNG に描く
 ```
 
-`smoke-test` には River が必要です。`foot` があれば窓の配置とルール、`gdbus` があれば D-Bus のサービスも確かめます。`KAWARAWM_DEBUG=1` を付けて起動すると、窓の配置の変化をログに書きます。`KAWARAWM_PREVIEW_THEME=light` を付けるとライトテーマで描きます。
+`smoke-test` には River と `dbus-run-session` が必要です。`foot` があれば窓の配置とルール、`gdbus` があれば D-Bus のサービスも確かめます。CI では設定画面の Python 構文と翻訳テンプレートも確認します。`KAWARAWM_DEBUG=1` で配置変更をログに書き、`KAWARAWM_PREVIEW_THEME=light` でライトテーマのプレビューを生成できます。 [CI の設定](.github/workflows/ci.yml)
 
 ## 翻訳
 
@@ -349,7 +391,7 @@ KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored   # �
 
 翻訳は [po/](po/) にある gettext の PO ファイルで、ビルド時に KawaraWM に組み込みます。ソースでは英語の文を `tr("…")`、値を含む文を `tr!("{count} windows", count = n)` のように書きます。
 
-新しい言語を追加する手順:
+新しい言語は次の手順で追加します。
 
 1. `scripts/update-translations --init de` で `po/de.po` を作る（`de` は言語コード。地域を分けるなら `pt_BR`）
 2. `po/de.po` の各 `msgstr` に訳を書く。`{count}` などの名前はそのまま残し、語順は変えてよい。`#.` で始まる行は翻訳者向けの説明
@@ -360,7 +402,7 @@ KAWARAWM_PREVIEW_DIR=/tmp/previews cargo test render_previews -- --ignored   # �
 
 ## プロトコル
 
-同梱XMLは River の [ウィンドウ管理プロトコル](https://codeberg.org/river/river/src/tag/v0.4.1/protocol/river-window-management-v1.xml) と [キーボードショートカットプロトコル](https://codeberg.org/river/river/src/tag/v0.4.1/protocol/river-xkb-bindings-v1.xml)（v0.4.1）、および v0.5.1 の [layer-shell 連携](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-layer-shell-v1.xml)・[入力デバイス管理](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-input-management-v1.xml)・[libinput 設定](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-libinput-config-v1.xml)・[xkb 設定](https://codeberg.org/river/river/src/tag/v0.5.1/protocol/river-xkb-config-v1.xml) です。いずれも配布元の MIT ライセンス表記を保持しています。v0.5 のプロトコルは River が対応している場合だけ使い、River 0.4系では該当機能（キーボード・タッチパッドの設定、layer-shell の領域）を使わずに動きます。
+起動には River の `river-window-management-v1` と `river-xkb-bindings-v1` が必要です。River 0.5 の layer-shell 連携と入力デバイス設定は、対応プロトコルを利用できる場合に有効になります。同梱の XML は配布元の MIT ライセンス表記を保持しています。 [同梱のプロトコル XML](protocol/) · [River の仕様](https://isaacfreund.com/software/river/)
 
 ## ライセンス
 
