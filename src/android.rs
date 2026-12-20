@@ -4,11 +4,12 @@ use crate::{
     ensure_config_file,
     events::{Event, Events},
     locale::{self, tr},
-    settings, AndroidOpening, WindowRequest, Wm,
+    settings, AndroidOpening, Point, WindowRequest, Wm,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs, io,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     thread,
@@ -16,8 +17,19 @@ use std::{
 };
 use wayland_client::backend::ObjectId;
 
+#[path = "android_setup.rs"]
+mod setup;
+use setup::{Firewall, Network};
+
 const WAYDROID: &str = "/usr/bin/waydroid";
 const SERVICE: &str = "waydroid-container.service";
+const LANGUAGE_SETTINGS: [&str; 5] = [
+    "--details-to-stdout",
+    "app",
+    "intent",
+    "android.settings.LOCALE_SETTINGS",
+    "",
+];
 const HOST_BRIDGES: [&str; 2] = [
     "/usr/bin/distrobox-host-exec",
     "/usr/local/bin/distrobox-host-exec",
@@ -62,9 +74,15 @@ impl Image {
 pub struct Status {
     pub setup: Setup,
     automatic: bool,
+    adds_repository: bool,
     bazzite: bool,
     pub here: bool,
     pub elsewhere: bool,
+    ip: Option<Ipv4Addr>,
+    network: Option<Network>,
+    firewall: Option<Firewall>,
+    can_check_network: bool,
+    language_error: Option<String>,
     image: Option<Image>,
     can_change_image: bool,
 }
@@ -76,10 +94,19 @@ pub enum Request {
     Add {
         #[serde(default)]
         image: Image,
+        #[serde(default)]
+        match_language: bool,
+        #[serde(default)]
+        allow_repository: bool,
     },
     ChangeImage,
     Open,
     OpenWindowed,
+    OpenLanguage,
+    CheckNetwork,
+    RepairNetwork {
+        firewall: Firewall,
+    },
     Disable,
     Stop,
     InstallApk {
@@ -90,9 +117,16 @@ pub enum Request {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     Refresh,
-    Add(Image),
+    Add {
+        image: Image,
+        match_language: bool,
+        allow_repository: bool,
+    },
     ChangeImage,
     Open,
+    OpenLanguage,
+    CheckNetwork,
+    RepairNetwork(Firewall),
     Stop,
     InstallApk,
 }
@@ -110,26 +144,39 @@ pub(super) enum View {
     Windowed,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct WindowedPlacement {
     slot: Option<usize>,
     floating: bool,
     maximized: bool,
 }
 
+impl Default for WindowedPlacement {
+    fn default() -> Self {
+        Self {
+            slot: None,
+            floating: true,
+            maximized: false,
+        }
+    }
+}
+
 pub(super) struct DedicatedView {
-    window: ObjectId,
-    origin: usize,
-    windowed: Option<WindowedPlacement>,
+    pub(super) window: ObjectId,
+    return_project: usize,
+    windowed: Option<(usize, WindowedPlacement)>,
 }
 
 impl Operation {
     pub fn label(self) -> &'static str {
         match self {
             Self::Refresh => tr("Checking Waydroid…"),
-            Self::Add(_) => tr("Preparing Android mode…"),
+            Self::Add { .. } => tr("Preparing Android mode…"),
             Self::ChangeImage => tr("Waydroid image setup is open…"),
             Self::Open => tr("Opening Android…"),
+            Self::OpenLanguage => tr("Opening Android language settings…"),
+            Self::CheckNetwork => tr("Checking Android connectivity…"),
+            Self::RepairNetwork(_) => tr("Updating Waydroid firewall rules…"),
             Self::Stop => tr("Stopping Android…"),
             Self::InstallApk => tr("Sending APK to Waydroid…"),
         }
@@ -144,6 +191,14 @@ pub enum Message {
 
 pub fn is_home(app_id: Option<&str>) -> bool {
     app_id.is_some_and(|id| id.eq_ignore_ascii_case("Waydroid"))
+}
+
+pub(super) fn windowed_size((width, height): Point) -> Point {
+    (width - width / 4, height - height / 4)
+}
+
+pub fn has_linux_language() -> bool {
+    setup::linux_language().is_some()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,6 +269,7 @@ impl Installer {
 struct Host {
     bridge: Option<&'static str>,
     installer: Option<Installer>,
+    ubuntu_suite: Option<&'static str>,
     bazzite: bool,
     uid: u32,
     socket: Option<PathBuf>,
@@ -264,6 +320,9 @@ impl Host {
         Ok(Self {
             bridge,
             installer,
+            ubuntu_suite: (installer == Some(Installer::Apt))
+                .then(|| setup::ubuntu_suite(&release))
+                .flatten(),
             bazzite,
             uid: unsafe { libc::getuid() },
             socket,
@@ -299,9 +358,15 @@ impl Host {
         let mut status = Status {
             setup: Setup::Missing,
             automatic: false,
+            adds_repository: false,
             bazzite: self.bazzite,
             here: false,
             elsewhere: false,
+            ip: None,
+            network: None,
+            firewall: None,
+            can_check_network: self.bridge.is_none() && !self.bazzite,
+            language_error: None,
             image: None,
             can_change_image: false,
         };
@@ -331,6 +396,11 @@ impl Host {
                     status.setup = Setup::Ready;
                     status.here = self.owns_session(&text);
                     status.elsewhere = !status.here;
+                    status.ip = status_field(&text, "IP address")
+                        .and_then(|address| address.parse::<Ipv4Addr>().ok())
+                        .filter(|addr| {
+                            !addr.is_unspecified() && !addr.is_link_local() && !addr.is_loopback()
+                        });
                 }
                 _ if text
                     .to_ascii_lowercase()
@@ -341,9 +411,11 @@ impl Host {
                 _ => return Err(tr("Waydroid returned an unknown setup status.").into()),
             }
         }
-        status.automatic = self
+        let package_available = self
             .installer
             .is_some_and(|installer| installed || installer.available(self));
+        status.adds_repository = !package_available && self.ubuntu_suite.is_some();
+        status.automatic = package_available || status.adds_repository;
         if status.setup == Setup::Ready {
             let config = if self.bridge.is_some() {
                 checked(
@@ -414,7 +486,14 @@ impl Host {
         elevate(&["/usr/bin/systemctl", "start", SERVICE])
     }
 
-    fn prepare(&self, status: Status, image: Image, events: &Events) -> Result<Status, String> {
+    fn prepare(
+        &self,
+        status: Status,
+        image: Image,
+        match_language: bool,
+        allow_repository: bool,
+        events: &Events,
+    ) -> Result<Status, String> {
         if status.setup == Setup::Ready {
             return Ok(status);
         }
@@ -425,24 +504,49 @@ impl Host {
             .into());
         };
         if status.setup == Setup::Missing {
-            events.send(Event::Android(Message::Progress(tr(
-                "Installing Waydroid…",
-            ))));
-            elevate(installer.command())?;
+            if status.adds_repository {
+                let suite = self
+                    .ubuntu_suite
+                    .filter(|_| allow_repository)
+                    .ok_or_else(|| {
+                        tr("Confirm the Waydroid repository before installing.").to_owned()
+                    })?;
+                events.send(Event::Android(Message::Progress(tr(
+                    "Preparing the Waydroid package repository…",
+                ))));
+                setup::install_ubuntu(suite)?;
+            } else {
+                events.send(Event::Android(Message::Progress(tr(
+                    "Installing Waydroid…",
+                ))));
+                elevate(installer.command())?;
+            }
         }
-        if self.status()?.setup == Setup::Uninitialized {
+        let fresh = self.status()?.setup == Setup::Uninitialized;
+        let language = (fresh && match_language)
+            .then(setup::linux_language)
+            .flatten();
+        let mut language_error = None;
+        if fresh {
             events.send(Event::Android(Message::Progress(tr(
                 "Preparing the Android image…",
             ))));
-            elevate(&[WAYDROID, "init", "-s", image.system_type()])?;
+            language_error = setup::initialize(image, language.as_deref())?;
         }
-        let status = self.status()?;
+        let mut status = self.status()?;
         if status.setup != Setup::Ready {
             return Err(
                 tr("Waydroid setup did not complete. Check its status and try again.").into(),
             );
         }
         self.start_service()?;
+        if fresh && self.socket.is_some() && !status.elsewhere {
+            events.send(Event::Android(Message::Progress(tr(
+                "Starting Android and checking connectivity…",
+            ))));
+            status = self.first_boot(status, language.as_deref());
+        }
+        status.language_error = language_error.or(status.language_error);
         Ok(status)
     }
 
@@ -512,7 +616,7 @@ fn checked(command: &mut Command, name: &str) -> Result<Output, String> {
     Ok(output)
 }
 
-fn elevate(args: &[&str]) -> Result<(), String> {
+fn privileged_output(args: &[&str]) -> Result<Output, String> {
     let output = Command::new("/usr/bin/pkexec")
         .arg("--disable-internal-agent")
         .args(args)
@@ -520,10 +624,14 @@ fn elevate(args: &[&str]) -> Result<(), String> {
         .output()
         .map_err(|error| format!("pkexec: {error}"))?;
     match output.status.code() {
-        Some(0) => Ok(()),
+        Some(0) => Ok(output),
         Some(126) => Err(tr("Administrator authentication was canceled.").into()),
         _ => Err(command_error("pkexec", &output)),
     }
+}
+
+fn elevate(args: &[&str]) -> Result<(), String> {
+    privileged_output(args).map(|_| ())
 }
 
 pub fn run(operation: Operation, attempt: Option<Instant>, apk: Option<PathBuf>, events: Events) {
@@ -533,23 +641,43 @@ pub fn run(operation: Operation, attempt: Option<Instant>, apk: Option<PathBuf>,
             let status = host.status()?;
             match operation {
                 Operation::Refresh => Ok(status),
-                Operation::Add(image) => host.prepare(status, image, &events),
+                Operation::Add {
+                    image,
+                    match_language,
+                    allow_repository,
+                } => host.prepare(status, image, match_language, allow_repository, &events),
+                Operation::CheckNetwork => host.check_network(status, None),
+                Operation::RepairNetwork(firewall) => host.repair_network(status, firewall),
                 Operation::ChangeImage => host.change_image(status),
-                Operation::Open | Operation::Stop | Operation::InstallApk => {
+                Operation::Open
+                | Operation::OpenLanguage
+                | Operation::Stop
+                | Operation::InstallApk => {
                     if status.elsewhere {
                         return Err(tr("Waydroid is running on another desktop. Switch to that desktop or stop it there first.").into());
                     }
                     match operation {
-                        Operation::Open => {
+                        Operation::Open | Operation::OpenLanguage => {
                             if status.setup != Setup::Ready || host.socket.is_none() {
                                 return Err(
                                     tr("Set up Waydroid before opening Android mode.").into()
                                 );
                             }
                             host.start_service()?;
-                            let mut child = host
-                                .command(WAYDROID, false)
-                                .args(["--details-to-stdout", "show-full-ui"])
+                            if operation == Operation::OpenLanguage && attempt.is_none() {
+                                checked(
+                                    host.command(WAYDROID, true).args(LANGUAGE_SETTINGS),
+                                    "waydroid app intent",
+                                )?;
+                                return host.status();
+                            }
+                            let mut command = host.command(WAYDROID, false);
+                            if operation == Operation::OpenLanguage {
+                                command.args(LANGUAGE_SETTINGS);
+                            } else {
+                                command.args(["--details-to-stdout", "show-full-ui"]);
+                            }
+                            let mut child = command
                                 .stdout(Stdio::inherit())
                                 .stderr(Stdio::inherit())
                                 .spawn()
@@ -621,7 +749,7 @@ impl Wm {
     pub(super) fn persisted_project(&self) -> usize {
         self.android_active
             .as_ref()
-            .map_or(self.active_project, |active| active.origin)
+            .map_or(self.active_project, |active| active.return_project)
     }
 
     pub(super) fn update_android_ui(&mut self) {
@@ -670,7 +798,12 @@ impl Wm {
         if self.android_active.is_some() {
             self.leave_android();
         } else {
-            self.open_android(seat, View::Dedicated, self.config.android_mode.project - 1);
+            self.open_android(
+                seat,
+                View::Dedicated,
+                self.config.android_mode.project - 1,
+                Operation::Open,
+            );
         }
     }
 
@@ -687,10 +820,15 @@ impl Wm {
                 return;
             }
         }
-        self.open_android(seat, View::Windowed, self.persisted_project());
+        self.open_android(
+            seat,
+            View::Windowed,
+            self.persisted_project(),
+            Operation::Open,
+        );
     }
 
-    fn open_android(&mut self, seat: &ObjectId, view: View, project: usize) {
+    fn open_android(&mut self, seat: &ObjectId, view: View, project: usize, operation: Operation) {
         if self.game_mode {
             self.desktop
                 .notice(locale::tr("End game mode before opening Android mode.").into());
@@ -698,10 +836,14 @@ impl Wm {
         }
         let available = self.android_window().is_some();
         if self.android_opening.is_some()
-            || self
-                .android_busy
-                .is_some_and(|operation| !available || operation != Operation::Refresh)
+            || self.android_busy.is_some_and(|busy| {
+                !available || busy != Operation::Refresh || operation != Operation::Open
+            })
         {
+            return;
+        }
+        if operation == Operation::OpenLanguage && self.android_active.is_some() {
+            self.start_android_work(operation, None, None);
             return;
         }
         let attempt = Instant::now();
@@ -713,11 +855,11 @@ impl Wm {
             seat: seat.clone(),
             deadline: available.then(|| attempt + Duration::from_secs(90)),
         });
-        if available {
+        if available && operation == Operation::Open {
             self.android_error = None;
             self.update_android_ui();
         } else {
-            self.start_android_work(Operation::Open, Some(attempt), None);
+            self.start_android_work(operation, Some(attempt), None);
         }
     }
 
@@ -729,10 +871,17 @@ impl Wm {
     ) {
         self.android_parked = None;
         self.send_window_to_project(id, project);
-        let window = self.windows.get_mut(id).unwrap();
-        window.slot = windowed.and_then(|saved| saved.slot);
-        window.floating = windowed.is_none_or(|saved| saved.floating);
-        self.android_windowed = windowed.map(|_| id.clone());
+        if let Some(saved) = windowed {
+            self.set_android_windowed(id, saved.floating);
+        } else {
+            let window = self.windows.get_mut(id).unwrap();
+            if self.android_windowed.as_ref() != Some(id) {
+                window.floating_dimensions = (0, 0);
+            }
+            window.floating = true;
+            self.android_windowed = None;
+        }
+        self.windows.get_mut(id).unwrap().slot = windowed.and_then(|saved| saved.slot);
         self.window_requests
             .push((id.clone(), WindowRequest::Unfullscreen));
         self.window_requests.push((
@@ -741,32 +890,70 @@ impl Wm {
         ));
     }
 
-    fn windowed_placement(&self, id: &ObjectId, project: usize) -> Option<WindowedPlacement> {
+    pub(super) fn set_android_windowed(&mut self, id: &ObjectId, floating: bool) {
+        let window = self.windows.get_mut(id).unwrap();
+        window.floating = floating;
+        if floating && (window.floating_dimensions.0 <= 0 || window.floating_dimensions.1 <= 0) {
+            if let Some((_, output)) = self
+                .outputs
+                .iter()
+                .find(|(id, _)| Some(id) == window.output.as_ref())
+            {
+                window.floating_dimensions = windowed_size(output.work_area().size);
+            }
+        }
+        self.android_parked = None;
+        self.android_windowed = Some(id.clone());
+    }
+
+    fn windowed_placement(&self, id: &ObjectId) -> Option<(usize, WindowedPlacement)> {
         let window = self.windows.get(id)?;
-        (self.android_windowed.as_ref() == Some(id) && window.project == project).then_some(
+        (self.android_windowed.as_ref() == Some(id)).then_some((
+            window.project,
             WindowedPlacement {
                 slot: window.slot,
                 floating: window.floating,
                 maximized: window.maximized,
             },
-        )
+        ))
+    }
+
+    pub(super) fn end_android_view(&mut self) -> Option<usize> {
+        let active = self.android_active.take()?;
+        let id = active.window;
+        if self.windows.contains_key(&id) {
+            if let Some((project, placement)) = active.windowed {
+                self.place_android(&id, project, Some(placement));
+            } else {
+                self.window_requests
+                    .push((id.clone(), WindowRequest::Maximize(false)));
+                self.android_parked = Some(id);
+            }
+        }
+        self.update_android_ui();
+        Some(active.return_project)
     }
 
     pub(super) fn leave_android(&mut self) {
         self.android_opening = None;
-        if let Some(active) = self.android_active.take() {
-            let id = active.window;
-            if let Some(window) = self.windows.get(&id) {
-                if let Some(placement) = active.windowed {
-                    self.place_android(&id, active.origin, Some(placement));
-                } else if window.project == active.origin {
-                    self.android_parked = Some(id);
-                }
-            }
-            self.switch_project(active.origin);
+        if let Some(origin) = self.end_android_view() {
+            self.switch_project(origin);
             self.restore_focus();
         }
         self.update_android_ui();
+    }
+
+    pub(super) fn move_android_view(&mut self, id: &ObjectId, project: usize) -> bool {
+        let Some(active) = self.android_active.take_if(|active| &active.window == id) else {
+            return false;
+        };
+        let placement = WindowedPlacement {
+            floating: active.windowed.is_none_or(|(_, saved)| saved.floating),
+            ..WindowedPlacement::default()
+        };
+        self.place_android(id, project, Some(placement));
+        self.update_android_ui();
+        true
     }
 
     pub(super) fn is_android_parked(&self, id: &ObjectId) -> bool {
@@ -775,7 +962,7 @@ impl Wm {
             .is_some_and(|parked| self.family_root(id.clone()) == *parked)
     }
 
-    fn android_window(&self) -> Option<ObjectId> {
+    pub(super) fn android_window(&self) -> Option<ObjectId> {
         self.android_active
             .iter()
             .map(|active| &active.window)
@@ -815,24 +1002,27 @@ impl Wm {
             return;
         };
         let opening = self.android_opening.take().unwrap();
-        let restore = match opening.view {
-            View::Dedicated => opening
-                .origin
-                .and_then(|origin| self.windowed_placement(&id, origin)),
-            View::Windowed => self
+        let restore = self.windowed_placement(&id);
+        let windowed = (opening.view == View::Windowed).then(|| {
+            let (project, mut placement) = self
                 .android_active
                 .take()
                 .filter(|active| active.window == id)
-                .and_then(|active| active.windowed),
-        };
-        let windowed = (opening.view == View::Windowed).then(|| restore.unwrap_or_default());
+                .and_then(|active| active.windowed)
+                .or(restore)
+                .unwrap_or((opening.project, WindowedPlacement::default()));
+            if project != opening.project {
+                placement.slot = None;
+            }
+            placement
+        });
         self.place_android(&id, opening.project, windowed);
         if let Some(origin) = opening.origin {
             self.switch_project(opening.project);
             if opening.view == View::Dedicated {
                 self.android_active = Some(DedicatedView {
                     window: id.clone(),
-                    origin,
+                    return_project: origin,
                     windowed: restore,
                 });
             }
@@ -867,14 +1057,25 @@ impl Wm {
 
     pub(super) fn android_request(&mut self, request: Request) {
         use {Operation, Request};
-        if matches!(request, Request::Open | Request::OpenWindowed)
-            && self.config.android_mode.enabled
+        if matches!(
+            request,
+            Request::Open | Request::OpenWindowed | Request::OpenLanguage
+        ) && self.config.android_mode.enabled
         {
             if let Some(seat) = self.seats.keys().next().cloned() {
-                if matches!(request, Request::OpenWindowed) {
-                    self.open_android_windowed(&seat);
-                } else {
-                    self.toggle_android(&seat);
+                match request {
+                    Request::OpenWindowed => self.open_android_windowed(&seat),
+                    Request::OpenLanguage => self.open_android(
+                        &seat,
+                        if self.android_active.is_some() {
+                            View::Dedicated
+                        } else {
+                            View::Windowed
+                        },
+                        self.active_project,
+                        Operation::OpenLanguage,
+                    ),
+                    _ => self.toggle_android(&seat),
                 }
             }
             return;
@@ -885,8 +1086,33 @@ impl Wm {
         }
         match request {
             Request::Refresh => self.start_android_work(Operation::Refresh, None, None),
-            Request::Add { image } => self.start_android_work(Operation::Add(image), None, None),
+            Request::Add {
+                image,
+                match_language,
+                allow_repository,
+            } => self.start_android_work(
+                Operation::Add {
+                    image,
+                    match_language,
+                    allow_repository,
+                },
+                None,
+                None,
+            ),
             Request::ChangeImage => self.start_android_work(Operation::ChangeImage, None, None),
+            Request::CheckNetwork if self.config.android_mode.enabled => {
+                self.start_android_work(Operation::CheckNetwork, None, None)
+            }
+            Request::RepairNetwork { firewall }
+                if self.config.android_mode.enabled
+                    && self
+                        .android_status
+                        .as_ref()
+                        .and_then(|status| status.firewall)
+                        == Some(firewall) =>
+            {
+                self.start_android_work(Operation::RepairNetwork(firewall), None, None)
+            }
             Request::Disable => {
                 self.android_error = None;
                 if let Err(error) = self.save_android_enabled(false) {
@@ -898,7 +1124,11 @@ impl Wm {
             Request::InstallApk { path } => {
                 self.start_android_work(Operation::InstallApk, None, Some(path))
             }
-            Request::Open | Request::OpenWindowed => {}
+            Request::Open
+            | Request::OpenWindowed
+            | Request::OpenLanguage
+            | Request::CheckNetwork
+            | Request::RepairNetwork { .. } => {}
         }
     }
 
@@ -921,25 +1151,47 @@ impl Wm {
                     self.android_busy = None;
                     self.android_progress = None;
                     match result {
-                        Ok(status) => {
+                        Ok(mut status) => {
+                            if let Some(previous) = &self.android_status {
+                                if status.language_error.is_none()
+                                    && operation != Operation::OpenLanguage
+                                {
+                                    status.language_error.clone_from(&previous.language_error);
+                                }
+                                if status.here
+                                    && previous.here
+                                    && status.ip == previous.ip
+                                    && matches!(
+                                        operation,
+                                        Operation::Refresh
+                                            | Operation::Open
+                                            | Operation::OpenLanguage
+                                            | Operation::InstallApk
+                                    )
+                                {
+                                    status.network = previous.network;
+                                    status.firewall = previous.firewall;
+                                }
+                            }
                             self.android_status = Some(status);
                             match operation {
-                                Operation::Add(_) => match self.save_android_enabled(true) {
+                                Operation::Add { .. } => match self.save_android_enabled(true) {
                                     Ok(()) => self.desktop.notice(locale::tr("Android mode is ready.").into()),
                                     Err(error) => self.android_failed(error),
                                 },
-                                Operation::Open => {
+                                Operation::Open | Operation::OpenLanguage => {
                                     if let Some(opening) = self.android_opening.as_mut().filter(|opening| Some(opening.attempt) == attempt) {
                                         opening.deadline = Some(Instant::now() + Duration::from_secs(90));
                                     }
                                 }
                                 Operation::Stop => self.leave_android(),
                                 Operation::InstallApk => self.desktop.notice(locale::tr("Waydroid processed the APK request. Check the Android launcher for the app.").into()),
-                                Operation::Refresh | Operation::ChangeImage => {}
+                                Operation::Refresh | Operation::ChangeImage
+                                | Operation::CheckNetwork | Operation::RepairNetwork(_) => {}
                             }
                         }
                         Err(error) => {
-                            if operation == Operation::Open {
+                            if matches!(operation, Operation::Open | Operation::OpenLanguage) {
                                 self.android_opening = None;
                             }
                             self.android_failed(error);
@@ -961,6 +1213,7 @@ mod tests {
         let host = Host {
             bridge: None,
             installer: None,
+            ubuntu_suite: None,
             bazzite: false,
             uid: 1000,
             socket: Some("/run/user/1000/wayland-2".into()),

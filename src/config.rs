@@ -24,6 +24,7 @@ pub struct Config {
     pub idle: Idle,
     pub night_light: NightLight,
     pub commands: Commands,
+    pub display: DisplaySettings,
     pub game_mode: GameMode,
     pub android_mode: AndroidMode,
     pub session: SessionSettings,
@@ -372,6 +373,10 @@ impl Default for AndroidMode {
 pub struct GameMode {
     /// The project games are placed in and shown on (1–9).
     pub project: usize,
+    /// Display connector used for new game windows.
+    pub output: Option<String>,
+    /// Game window app IDs (with optional wildcards) used for display placement.
+    pub app_ids: Vec<String>,
     /// Windows kept open when game mode starts (app_id patterns, `*` allowed).
     pub keep: Vec<String>,
     /// Put Steam games on the game project and float Steam's small windows.
@@ -382,6 +387,8 @@ impl Default for GameMode {
     fn default() -> Self {
         Self {
             project: PROJECT_COUNT,
+            output: None,
+            app_ids: ["steam_app_*", "gamescope*"].map(str::to_owned).to_vec(),
             keep: [
                 "steam",
                 "steam_app_*",
@@ -399,9 +406,19 @@ impl Default for GameMode {
 }
 
 impl GameMode {
+    pub fn matches_game(&self, app_id: Option<&str>) -> bool {
+        app_id.is_some_and(|id| self.app_ids.iter().any(|pattern| glob(pattern, id)))
+    }
+
     pub fn keeps(&self, app_id: Option<&str>) -> bool {
         app_id.is_some_and(|id| self.keep.iter().any(|pattern| glob(pattern, id)))
     }
+}
+
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct DisplaySettings {
+    pub primary: Option<String>,
 }
 
 /// Steam's own windows other than the main window (friends list, settings, sign-in,

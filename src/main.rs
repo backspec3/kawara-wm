@@ -162,6 +162,34 @@ impl Window {
         (self.slot.unwrap_or(usize::MAX), self.order)
     }
 
+    fn restore_for_resize(&mut self, output: &Output, pointer: Option<Point>) {
+        if self.maximized {
+            self.maximized = false;
+            self.handle.inform_unmaximized();
+        }
+        if self.fullscreen {
+            self.fullscreen = false;
+            self.handle.inform_not_fullscreen();
+        }
+        let area = output.work_area();
+        if self.floating_dimensions.0 <= 0 || self.floating_dimensions.1 <= 0 {
+            self.floating_dimensions = android::windowed_size(area.size);
+        }
+        let (x, y) = pointer.unwrap_or_else(|| {
+            output.position_at((
+                area.offset.0 + area.size.0 / 2,
+                area.offset.1 + area.size.1 / 2,
+            ))
+        });
+        self.offset = output.clamp_offset(output.offset_at((
+            x.saturating_sub(self.floating_dimensions.0 / 2),
+            y.saturating_sub(self.floating_dimensions.1 / 2),
+        )));
+        self.floating = true;
+        self.positioned = true;
+        self.slot = None;
+    }
+
     fn show(&mut self, visible: bool) {
         if visible == self.shown {
             return;
@@ -249,6 +277,13 @@ impl Output {
         )
     }
 
+    fn offset_at(&self, (x, y): Point) -> Point {
+        (
+            x.saturating_sub(self.position.0),
+            y.saturating_sub(self.position.1),
+        )
+    }
+
     /// The area below the panel and outside layer-shell exclusive zones, in output coordinates.
     fn work_area(&self) -> Tile {
         let width = self.dimensions.0.max(1);
@@ -277,14 +312,23 @@ struct Drag {
     output: ObjectId,
     origin: Point,
     resize: Option<Resize>,
-    /// Set when a tiled window is dragged to trade places with another tile.
-    swap: Option<SwapDrag>,
+    layout_move: Option<LayoutDrag>,
 }
 
-struct SwapDrag {
+struct LayoutDrag {
     /// Global pointer position when the drag started.
     start: Point,
     delta: Point,
+    swap_tiles: bool,
+}
+
+impl Drag {
+    fn offset(&self, (dx, dy): Point) -> Point {
+        (
+            self.origin.0.saturating_add(dx),
+            self.origin.1.saturating_add(dy),
+        )
+    }
 }
 
 struct TileResize {
@@ -379,6 +423,8 @@ struct Seat {
     boundary_pressed: bool,
     released_drag: bool,
     pointer_bindings: Vec<RiverPointerBindingV1>,
+    android_pointer_bindings: Option<[RiverPointerBindingV1; 2]>,
+    android_pointer_bindings_enabled: bool,
     key_bindings: Vec<RiverXkbBindingV1>,
     layer: Option<RiverLayerShellSeatV1>,
     layer_focus: bool,
@@ -585,21 +631,54 @@ impl Wm {
             .map(|(id, _)| id.clone())
     }
 
+    fn primary_output(&self) -> Option<ObjectId> {
+        self.config
+            .display
+            .primary
+            .as_deref()
+            .and_then(|name| self.output_named(name))
+    }
+
+    fn default_output(&self) -> Option<ObjectId> {
+        self.primary_output()
+            .or_else(|| self.outputs.first().map(|(id, _)| id.clone()))
+    }
+
+    fn game_output(&self, app_id: Option<&str>) -> Option<ObjectId> {
+        let game = &self.config.game_mode;
+        let name = game
+            .output
+            .as_deref()
+            .filter(|_| game.matches_game(app_id))?;
+        self.output_named(name)
+    }
+
     fn place_new_windows(&mut self) {
         if self.pending_windows.is_empty() {
             return;
         }
-        let preferred_output = self
+        // Connector names arrive through wl_output after River announces its outputs.
+        if self
             .outputs
             .iter()
-            .find(|(_, output)| {
-                self.seats
-                    .values()
-                    .filter_map(|(_, seat)| seat.pointer)
-                    .any(|point| output.contains(point))
+            .any(|(_, output)| output.wl_output.is_some() && output.name.is_none())
+        {
+            return;
+        }
+        let preferred_output = self
+            .primary_output()
+            .or_else(|| {
+                self.outputs
+                    .iter()
+                    .find(|(_, output)| {
+                        self.seats
+                            .values()
+                            .filter_map(|(_, seat)| seat.pointer)
+                            .any(|point| output.contains(point))
+                    })
+                    .map(|(id, _)| id.clone())
             })
-            .or(self.outputs.first())
-            .map(|(id, _)| id.clone());
+            .or_else(|| self.outputs.first().map(|(id, _)| id.clone()));
 
         let mut games = Vec::new();
         for id in std::mem::take(&mut self.pending_windows) {
@@ -649,6 +728,9 @@ impl Wm {
                         let window = &self.windows[&id];
                         (window.app_id.clone(), window.title.clone())
                     };
+                    if let Some(game_output) = self.game_output(app_id.as_deref()) {
+                        output = Some(game_output);
+                    }
                     // Many games fail to start when told to take a tile's size, so in game
                     // mode new windows float at the size they choose. A rule may still tile.
                     if app_id.as_deref() == Some(settings::APP_ID) || self.game_mode {
@@ -753,10 +835,10 @@ impl Wm {
     }
 
     fn sync_window_assignments(&mut self) {
-        let fallback = self.outputs.first().map(|(id, _)| id.clone());
+        let fallback = self.default_output();
         let assignments: Vec<_> = self
-            .windows
-            .keys()
+            .stack
+            .iter()
             .map(|id| {
                 let root = self.family_root(id.clone());
                 let root = &self.windows[&root];
@@ -790,7 +872,7 @@ impl Wm {
         if state.focused == target {
             return;
         }
-        if state.shell_focused.is_none() {
+        if state.shell_focused.is_none() && !state.layer_focus {
             if let Some(id) = &target {
                 handle.focus_window(&self.windows[id].handle);
             } else {
@@ -833,6 +915,9 @@ impl Wm {
 
     fn sync_desktop_focus(&mut self) {
         for (id, (handle, state)) in &mut self.seats {
+            if state.layer_focus {
+                continue;
+            }
             if let Some(role) = self.desktop.menu_focus(id) {
                 if state.shell_focused.as_ref() != Some(&role.id()) {
                     handle.focus_shell_surface(role);
@@ -862,9 +947,7 @@ impl Wm {
             if let Some(opening) = &mut self.android_opening {
                 opening.origin = None;
             }
-            if self.android_active.take().is_some() {
-                self.update_android_ui();
-            }
+            self.end_android_view();
             let from = self.active_project;
             let mut members = self.windows.values().filter(|window| {
                 (window.project == from || window.project == project) && window.output.is_some()
@@ -892,8 +975,16 @@ impl Wm {
         windows
     }
 
-    fn save_session(&self, seat: &ObjectId, project: usize) -> io::Result<usize> {
-        self.save_windows(seat, project, &self.project_windows(project))
+    fn session_windows(&self, project: usize) -> Vec<ObjectId> {
+        let mut windows = self.project_windows(project);
+        windows.retain(|id| {
+            self.android_parked.as_ref() != Some(id)
+                && !self
+                    .android_active
+                    .as_ref()
+                    .is_some_and(|active| &active.window == id)
+        });
+        windows
     }
 
     /// Saves `windows` (top-level windows of `project`, in layout order) as the project session.
@@ -1043,10 +1134,11 @@ impl Wm {
         let result = match action {
             SessionAction::Restore => self.restore_session(seat, project),
             SessionAction::Save | SessionAction::Close => {
-                self.save_session(seat, project).map(|count| {
+                let windows = self.session_windows(project);
+                self.save_windows(seat, project, &windows).map(|count| {
                     if action == SessionAction::Close {
                         self.switch_project(project);
-                        for id in self.project_windows(project) {
+                        for id in windows {
                             self.windows[&id].handle.close();
                         }
                         self.desktop.notice(crate::tr!(
@@ -1095,17 +1187,32 @@ impl Wm {
         }
         self.tile_profiles[project] = saved.tile_profiles.clone();
         self.launch_focus = None;
-        let mut available = self.project_windows(project);
+        let mut available = self.session_windows(project);
         for id in &available {
             self.windows.get_mut(id).unwrap().slot = None;
         }
         let mut remaining = VecDeque::new();
         let apps = apps::catalog();
         for (slot, placement) in saved.windows.iter().enumerate() {
-            if let Some(index) = available.iter().position(|id| {
+            let local = available.iter().position(|id| {
                 apps::matches_placement(&apps, placement, self.windows[id].app_id.as_deref())
-            }) {
-                let id = available.remove(index);
+            });
+            let id = local.map(|index| available.remove(index)).or_else(|| {
+                // Waydroid's home is a singleton, so show-full-ui cannot create a second window.
+                if self.config.android_mode.enabled && placement.matches(Some("Waydroid")) {
+                    self.android_window().filter(|id| {
+                        self.windows[id].project != project
+                            || self.is_android_parked(id)
+                            || self
+                                .android_active
+                                .as_ref()
+                                .is_some_and(|active| &active.window == id)
+                    })
+                } else {
+                    None
+                }
+            });
+            if let Some(id) = id {
                 self.apply_placement(
                     &id,
                     seat,
@@ -1169,12 +1276,25 @@ impl Wm {
                         })
                     })
             })
-            .or_else(|| self.outputs.first())
-            .map(|(id, _)| id.clone());
+            .map(|(id, _)| id.clone())
+            .or_else(|| self.default_output());
         for member in self.family(id) {
             let window = self.windows.get_mut(&member).unwrap();
             window.project = project;
             window.output = output.clone();
+        }
+        if self.config.android_mode.enabled && android::is_home(self.windows[id].app_id.as_deref())
+        {
+            if self
+                .android_active
+                .as_ref()
+                .is_some_and(|active| &active.window == id)
+            {
+                self.android_active = None;
+                self.update_android_ui();
+            }
+            let floating = self.android_windowed.as_ref() != Some(id) || self.windows[id].floating;
+            self.set_android_windowed(id, floating);
         }
         let window = self.windows.get_mut(id).unwrap();
         window.slot = Some(slot);
@@ -1343,7 +1463,7 @@ impl Wm {
                     .as_ref()
                     .and_then(|id| self.windows.get(id)?.output.clone())
             })
-            .or_else(|| self.outputs.first().map(|(id, _)| id.clone()))
+            .or_else(|| self.default_output())
     }
 
     fn next_window(&self, seat: &Seat) -> Option<ObjectId> {
@@ -1457,12 +1577,23 @@ impl Wm {
 
     fn handle_window_requests(&mut self) {
         for (id, request) in std::mem::take(&mut self.window_requests) {
+            if self.pending_windows.contains(&id) && self.windows.contains_key(&id) {
+                self.window_requests.push((id, request));
+                continue;
+            }
             if let WindowRequest::Fullscreen(Some(output)) = &request {
                 if self.windows.contains_key(&id)
                     && self.outputs.iter().any(|(known, _)| known == output)
                 {
-                    for member in self.family(&id) {
-                        self.windows.get_mut(&member).unwrap().output = Some(output.clone());
+                    let root = self.family_root(id.clone());
+                    // Games with a configured display go fullscreen where they were placed.
+                    if self
+                        .game_output(self.windows[&root].app_id.as_deref())
+                        .is_none()
+                    {
+                        for member in self.family(&id) {
+                            self.windows.get_mut(&member).unwrap().output = Some(output.clone());
+                        }
                     }
                 }
             }
@@ -1628,6 +1759,22 @@ impl Wm {
         self.restore_focus();
     }
 
+    fn move_window_to_project(&mut self, id: &ObjectId, project: usize) {
+        let root = self.family_root(id.clone());
+        if project < PROJECT_COUNT
+            && self.windows[&root].project != project
+            && !self.move_android_view(&root, project)
+        {
+            self.send_window_to_project(&root, project);
+        }
+    }
+
+    fn send_window_to_output(&mut self, id: &ObjectId, output: &ObjectId) {
+        for member in self.family(id) {
+            self.windows.get_mut(&member).unwrap().output = Some(output.clone());
+        }
+    }
+
     fn apply_actions(&mut self, qh: &QueueHandle<Self>) {
         for (seat, action) in std::mem::take(&mut self.pending_actions) {
             if !self.seats.contains_key(&seat) {
@@ -1700,7 +1847,7 @@ impl Wm {
             }
             Action::SendToProject(project) => {
                 if let Some(id) = focused_visible {
-                    self.send_window_to_project(&id, project);
+                    self.move_window_to_project(&id, project);
                 }
             }
             Action::NextOutput if self.outputs.len() > 1 => {
@@ -1714,9 +1861,7 @@ impl Wm {
                     return;
                 };
                 let next = self.outputs[(index + 1) % self.outputs.len()].0.clone();
-                for member in self.family(&id) {
-                    self.windows.get_mut(&member).unwrap().output = Some(next.clone());
-                }
+                self.send_window_to_output(&id, &next);
             }
             Action::Spawn(command) => {
                 if let Err(error) = apps::spawn_shell(&command) {
@@ -1981,7 +2126,7 @@ impl Wm {
                     TaskAction::Back => self.desktop.task_menu_page(&id, false),
                     TaskAction::Maximize => self.toggle_maximize(id),
                     TaskAction::Float => self.toggle_floating(&id),
-                    TaskAction::Move(project) => self.send_window_to_project(&id, project),
+                    TaskAction::Move(project) => self.move_window_to_project(&id, project),
                     TaskAction::Close => self.windows[&id].handle.close(),
                 }
             }
@@ -2108,6 +2253,13 @@ impl Wm {
                 }
             }
             Control::SessionCommand(project, action) => self.project_session(seat, project, action),
+            Control::FocusSearch => {
+                // Something else may hold keyboard focus: request it for the menu again in
+                // sync_desktop_focus at the end of this manage sequence.
+                if let Some((_, state)) = self.seats.get_mut(seat) {
+                    state.shell_focused = None;
+                }
+            }
             control => {
                 let output = output
                     .filter(|id| self.outputs.iter().any(|(known, _)| known == id))
@@ -2581,6 +2733,9 @@ impl Wm {
     }
 
     fn save_runtime_state(&mut self) {
+        if !self.pending_windows.is_empty() {
+            return;
+        }
         let windows = self
             .windows
             .iter()
@@ -2796,7 +2951,9 @@ impl Wm {
             .values()
             .filter_map(|(_, state)| state.drag.as_ref().map(|drag| drag.window.clone()))
             .collect();
-        let mut drops = Vec::new();
+        let mut layout_drops = Vec::new();
+        let mut floating_drops = Vec::new();
+        let mut android_view_ended = false;
         for (seat, state) in self.seats.values_mut() {
             if state.tile_resize.is_some() {
                 state.pending_drag = None;
@@ -2806,13 +2963,19 @@ impl Wm {
             if let Some(drag) = &mut state.drag {
                 let still_valid = self.windows.get(&drag.window).is_some_and(|window| {
                     window.project == self.active_project
-                        && !window.maximized
-                        && !window.fullscreen
-                        && if drag.swap.is_some() {
-                            matches!(window.arrangement, Arrangement::Tiled(_))
-                        } else {
-                            window.output.as_ref() == Some(&drag.output)
-                                && (window.parent.is_some() || window.floating)
+                        && window.output.as_ref() == Some(&drag.output)
+                        && match &drag.layout_move {
+                            Some(layout) if layout.swap_tiles => {
+                                !window.maximized
+                                    && !window.fullscreen
+                                    && matches!(window.arrangement, Arrangement::Tiled(_))
+                            }
+                            Some(_) => window.maximized || window.fullscreen,
+                            None => {
+                                !window.maximized
+                                    && !window.fullscreen
+                                    && (window.parent.is_some() || window.floating)
+                            }
                         }
                 });
                 if let Some(resize) = &mut drag.resize {
@@ -2827,14 +2990,21 @@ impl Wm {
                 }
                 if released || !still_valid {
                     seat.op_end();
-                    if let Some(swap) = drag.swap.as_ref().filter(|_| released && still_valid) {
-                        drops.push((
-                            drag.window.clone(),
-                            (
-                                swap.start.0.saturating_add(swap.delta.0),
-                                swap.start.1.saturating_add(swap.delta.1),
-                            ),
-                        ));
+                    if released && still_valid {
+                        if let Some(layout) = &drag.layout_move {
+                            let point = (
+                                layout.start.0.saturating_add(layout.delta.0),
+                                layout.start.1.saturating_add(layout.delta.1),
+                            );
+                            let point = if layout.swap_tiles {
+                                point
+                            } else {
+                                state.pointer.unwrap_or(point)
+                            };
+                            layout_drops.push((drag.window.clone(), point, layout.swap_tiles));
+                        } else if drag.resize.is_none() {
+                            floating_drops.push((drag.window.clone(), state.pointer));
+                        }
                     }
                     occupied.remove(&drag.window);
                     state.drag = None;
@@ -2848,49 +3018,78 @@ impl Wm {
             if state.drag.is_some() || occupied.contains(&id) {
                 continue;
             }
-            // Moving a tiled window rearranges the tiles instead of floating it. A maximized
-            // window is restored to its tile first, as in other desktops.
-            let tiled = self
+            let Some(window) = self
                 .windows
                 .get_mut(&id)
-                .and_then(|window| match window.arrangement {
+                .filter(|window| window.project == self.active_project)
+            else {
+                continue;
+            };
+            let Some((output, geometry)) = self
+                .outputs
+                .iter()
+                .find(|(known, _)| Some(known) == window.output.as_ref())
+            else {
+                continue;
+            };
+            let android = pending.float_tiled
+                && self.config.android_mode.enabled
+                && self.android_parked.as_ref() != Some(&id)
+                && android::is_home(window.app_id.as_deref());
+            let restored_android =
+                android && pending.edges.is_some() && (window.maximized || window.fullscreen);
+            if restored_android {
+                window.restore_for_resize(geometry, state.pointer);
+                if self
+                    .android_active
+                    .as_ref()
+                    .is_some_and(|active| active.window == id)
+                {
+                    self.android_active = None;
+                    android_view_ended = true;
+                }
+                self.android_windowed = Some(id.clone());
+            }
+            let layout = if pending.edges.is_none() && window.parent.is_none() {
+                match window.arrangement {
+                    _ if android && window.fullscreen => Some((
+                        Tile {
+                            offset: (0, 0),
+                            size: geometry.dimensions,
+                        },
+                        false,
+                    )),
+                    _ if android && window.maximized => {
+                        Some((geometry.work_area().inset((1, 1)), false))
+                    }
+                    // Moving a tiled window rearranges the tiles. Restore a maximized tile first.
                     Arrangement::Tiled(tile) | Arrangement::Maximized(tile)
-                        if window.parent.is_none()
-                            && !window.floating
-                            && !window.fullscreen
-                            && window.project == self.active_project
-                            && pending.edges.is_none() =>
+                        if !window.floating && !window.fullscreen =>
                     {
                         if window.maximized {
                             window.maximized = false;
                             window.handle.inform_unmaximized();
                         }
-                        Some(tile)
+                        Some((tile, true))
                     }
                     _ => None,
-                });
+                }
+            } else {
+                None
+            };
             if debug_enabled() {
                 log!(
-                    "drag {:?}: tiled {:?} edges {:?}",
-                    self.windows.get(&id).and_then(|w| w.app_id.clone()),
-                    tiled,
+                    "drag {:?}: layout {:?} edges {:?}",
+                    window.app_id,
+                    layout,
                     pending.edges
                 );
             }
-            if let Some(tile) = tiled {
-                let window = self.windows.get_mut(&id).unwrap();
-                let Some((output, geometry)) = self
-                    .outputs
-                    .iter()
-                    .find(|(known, _)| Some(known) == window.output.as_ref())
-                else {
-                    continue;
-                };
+            if let Some((tile, swap_tiles)) = layout {
                 let center = geometry.position_at((
                     tile.offset.0 + tile.size.0 / 2,
                     tile.offset.1 + tile.size.1 / 2,
                 ));
-                window.offset = tile.offset;
                 seat.op_start_pointer();
                 occupied.insert(id.clone());
                 state.drag = Some(Drag {
@@ -2898,47 +3097,36 @@ impl Wm {
                     output: output.clone(),
                     origin: tile.offset,
                     resize: None,
-                    swap: Some(SwapDrag {
+                    layout_move: Some(LayoutDrag {
                         start: state.pointer.unwrap_or(center),
                         delta: (0, 0),
+                        swap_tiles,
                     }),
                 });
                 self.restack = true;
                 continue;
             }
-            if pending.float_tiled {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    if let Arrangement::Tiled(tile) = window.arrangement {
-                        if window.parent.is_none() && window.project == self.active_project {
-                            window.floating = true;
-                            window.floating_dimensions = tile.size;
-                            window.offset = tile.offset;
-                            window.positioned = true;
-                        }
-                    }
+            if pending.float_tiled && window.parent.is_none() {
+                if let Arrangement::Tiled(tile) = window.arrangement {
+                    window.floating = true;
+                    window.floating_dimensions = tile.size;
+                    window.offset = tile.offset;
+                    window.positioned = true;
                 }
             }
-            let Some(window) = self.windows.get_mut(&id).filter(|window| {
-                window.project == self.active_project
-                    && (window.parent.is_some() || window.floating)
-                    && !window.maximized
-                    && !window.fullscreen
-            }) else {
+            if !(window.parent.is_some() || window.floating)
+                || window.maximized
+                || window.fullscreen
+            {
                 continue;
-            };
-            let Some((output, geometry)) = self
-                .outputs
-                .iter()
-                .find(|(id, _)| Some(id) == window.output.as_ref())
-            else {
-                continue;
-            };
+            }
             let resize = if let Some(edges) = pending.edges {
-                let size = if window.dimensions.0 > 0 && window.dimensions.1 > 0 {
-                    window.dimensions
-                } else {
-                    window.floating_dimensions
-                };
+                let size =
+                    if !restored_android && window.dimensions.0 > 0 && window.dimensions.1 > 0 {
+                        window.dimensions
+                    } else {
+                        window.floating_dimensions
+                    };
                 if size.0 <= 0 || size.1 <= 0 {
                     continue;
                 }
@@ -2961,11 +3149,47 @@ impl Wm {
                 output: output.clone(),
                 origin: window.offset,
                 resize,
-                swap: None,
+                layout_move: None,
             });
         }
-        for (id, point) in drops {
-            self.drop_tile(&id, point);
+        if android_view_ended {
+            self.update_android_ui();
+        }
+        for (id, point, swap_tiles) in layout_drops {
+            if swap_tiles {
+                self.drop_tile(&id, point);
+            } else {
+                self.drop_on_output(&id, point);
+            }
+        }
+        for (id, point) in floating_drops {
+            self.drop_floating_window(&id, point);
+        }
+    }
+
+    fn drop_floating_window(&mut self, id: &ObjectId, pointer: Option<Point>) {
+        let window = &self.windows[id];
+        let Some(source) = self
+            .outputs
+            .iter()
+            .find(|(output, _)| Some(output) == window.output.as_ref())
+        else {
+            return;
+        };
+        let target = pointer
+            .filter(|_| window.parent.is_none())
+            .and_then(|point| {
+                self.outputs
+                    .iter()
+                    .find(|(_, output)| output.contains(point))
+            })
+            .unwrap_or(source);
+        let position = source.1.position_at(window.offset);
+        let offset = target.1.clamp_offset(target.1.offset_at(position));
+        let target = (target.0 != source.0).then(|| target.0.clone());
+        self.windows.get_mut(id).unwrap().offset = offset;
+        if let Some(target) = target {
+            self.send_window_to_output(id, &target);
         }
     }
 
@@ -2988,22 +3212,27 @@ impl Wm {
         });
         if let Some(target) = target {
             self.swap_windows(id, &target);
-        } else if let Some(output) = self
-            .outputs
-            .iter()
-            .find(|(_, output)| output.contains(point))
-            .map(|(known, _)| known.clone())
-            .filter(|output| self.windows[id].output.as_ref() != Some(output))
-        {
-            for member in self.family(id) {
-                self.windows.get_mut(&member).unwrap().output = Some(output.clone());
-            }
+        } else if self.drop_on_output(id, point) {
             let window = self.windows.get_mut(id).unwrap();
             window.slot = None;
             window.order = self.next_window_order;
             self.next_window_order += 1;
         }
         self.restack = true;
+    }
+
+    fn drop_on_output(&mut self, id: &ObjectId, point: Point) -> bool {
+        let Some(output) = self
+            .outputs
+            .iter()
+            .find(|(_, output)| output.contains(point))
+            .filter(|(output, _)| self.windows[id].output.as_ref() != Some(output))
+            .map(|(output, _)| output.clone())
+        else {
+            return false;
+        };
+        self.send_window_to_output(id, &output);
+        true
     }
 
     fn install_bindings(&mut self, qh: &QueueHandle<Self>) {
@@ -3056,6 +3285,44 @@ impl Wm {
         }
     }
 
+    fn sync_android_pointer_bindings(&mut self, qh: &QueueHandle<Self>) {
+        // River consumes clicks that match a binding, so only enable these over Waydroid.
+        for (id, (seat, state)) in &mut self.seats {
+            let enabled = self.config.android_mode.enabled
+                && !self.locked
+                && !self.game_mode
+                && state.hovered.as_ref().is_some_and(|id| {
+                    self.android_parked.as_ref() != Some(id)
+                        && self.windows.get(id).is_some_and(|window| {
+                            android::is_home(window.app_id.as_deref())
+                                && window.mapped
+                                && window.project == self.active_project
+                                && window.output.is_some()
+                        })
+                });
+            if state.android_pointer_bindings_enabled == enabled {
+                continue;
+            }
+            state.android_pointer_bindings_enabled = enabled;
+            let bindings = state.android_pointer_bindings.get_or_insert_with(|| {
+                [
+                    (Modifiers::Mod1, PointerAction::Move),
+                    (Modifiers::Mod1 | Modifiers::Shift, PointerAction::Resize),
+                ]
+                .map(|(modifiers, action)| {
+                    seat.get_pointer_binding(BTN_LEFT, modifiers, qh, (id.clone(), action))
+                })
+            });
+            for binding in bindings {
+                if enabled {
+                    binding.enable();
+                } else {
+                    binding.disable();
+                }
+            }
+        }
+    }
+
     fn manage(&mut self, qh: &QueueHandle<Self>) {
         self.timer_requested = false;
         self.handle_android_messages();
@@ -3072,6 +3339,7 @@ impl Wm {
         self.update_tile_resizes();
         self.update_drags();
         self.arrange_windows();
+        self.sync_android_pointer_bindings(qh);
         self.restore_focus();
         self.sync_desktop_focus();
         self.sync_services(qh);
@@ -3215,24 +3483,30 @@ impl Wm {
                 window.focused_border = border;
             }
             if let Some(output) = output.filter(|_| visible) {
-                let dragging = self
+                let drag = self
                     .seats
                     .values()
-                    .any(|(_, seat)| seat.drag.as_ref().is_some_and(|drag| &drag.window == id));
+                    .filter_map(|(_, seat)| seat.drag.as_ref())
+                    .find(|drag| &drag.window == id);
+                let layout_offset = drag.and_then(|drag| {
+                    drag.layout_move
+                        .as_ref()
+                        .map(|layout| drag.offset(layout.delta))
+                });
                 let (mut offset, size) = match window.arrangement {
                     Arrangement::Fullscreen(_) => {
+                        // River owns fullscreen geometry. The drop can change its output.
                         window.show(true);
                         continue;
                     }
-                    Arrangement::Tiled(tile) if dragging => (window.offset, tile.size),
                     Arrangement::Tiled(tile) | Arrangement::Maximized(tile) => {
-                        (tile.offset, tile.size)
+                        (layout_offset.unwrap_or(tile.offset), tile.size)
                     }
                     Arrangement::Floating if !window.positioned => {
                         window.offset = dialog_offsets[id];
                         (window.offset, (0, 0))
                     }
-                    Arrangement::Floating if dragging => (window.offset, (0, 0)),
+                    Arrangement::Floating if drag.is_some() => (window.offset, (0, 0)),
                     Arrangement::Floating => (output.clamp_offset(window.offset), (0, 0)),
                 };
                 let mut clip = (0, 0, size.0, size.1);
@@ -3965,7 +4239,11 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
                 wm.desktop.remove_seat(&seat.id());
                 wm.clipboard.remove_seat(&seat.id());
                 let (_, state) = wm.seats.remove(&seat.id()).unwrap();
-                for binding in state.pointer_bindings {
+                for binding in state
+                    .pointer_bindings
+                    .into_iter()
+                    .chain(state.android_pointer_bindings.into_iter().flatten())
+                {
                     binding.destroy();
                 }
                 for binding in state.key_bindings {
@@ -3996,16 +4274,12 @@ impl Dispatch<RiverSeatV1, ()> for Wm {
                     resize.delta = (dx, dy);
                 }
                 if let Some(drag) = state.drag.as_mut().filter(|_| !state.released_drag) {
-                    if let Some(swap) = &mut drag.swap {
-                        swap.delta = (dx, dy);
-                    }
-                    if let Some(resize) = &mut drag.resize {
+                    if let Some(layout) = &mut drag.layout_move {
+                        layout.delta = (dx, dy);
+                    } else if let Some(resize) = &mut drag.resize {
                         resize.delta = (dx, dy);
                     } else if let Some(window) = wm.windows.get_mut(&drag.window) {
-                        window.offset = (
-                            drag.origin.0.saturating_add(dx),
-                            drag.origin.1.saturating_add(dy),
-                        );
+                        window.offset = drag.offset((dx, dy));
                     }
                 }
             }
@@ -4107,10 +4381,17 @@ impl Dispatch<RiverLayerShellSeatV1, ObjectId> for Wm {
             return;
         };
         match event {
-            river_layer_shell_seat_v1::Event::FocusExclusive => state.layer_focus = true,
-            river_layer_shell_seat_v1::Event::FocusNonExclusive => state.layer_focus = false,
+            river_layer_shell_seat_v1::Event::FocusExclusive => {
+                // River ignores focus requests while a layer surface has exclusive focus.
+                state.layer_focus = true;
+                state.shell_focused = None;
+            }
+            river_layer_shell_seat_v1::Event::FocusNonExclusive => {
+                state.layer_focus = false;
+                state.shell_focused = None;
+            }
             river_layer_shell_seat_v1::Event::FocusNone => {
-                if std::mem::take(&mut state.layer_focus) {
+                if std::mem::take(&mut state.layer_focus) && wm.desktop.menu_focus(id).is_none() {
                     if let Some(window) = state.focused.as_ref().and_then(|id| wm.windows.get(id)) {
                         handle.focus_window(&window.handle);
                     }

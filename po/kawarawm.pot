@@ -23,6 +23,18 @@ msgid "Opening Android…"
 msgstr ""
 
 #: src/android.rs
+msgid "Opening Android language settings…"
+msgstr ""
+
+#: src/android.rs
+msgid "Checking Android connectivity…"
+msgstr ""
+
+#: src/android.rs
+msgid "Updating Waydroid firewall rules…"
+msgstr ""
+
+#: src/android.rs
 msgid "Stopping Android…"
 msgstr ""
 
@@ -47,6 +59,14 @@ msgid "Set up Waydroid using your distribution's instructions, then check again.
 msgstr ""
 
 #: src/android.rs
+msgid "Confirm the Waydroid repository before installing."
+msgstr ""
+
+#: src/android.rs
+msgid "Preparing the Waydroid package repository…"
+msgstr ""
+
+#: src/android.rs
 msgid "Installing Waydroid…"
 msgstr ""
 
@@ -56,6 +76,10 @@ msgstr ""
 
 #: src/android.rs
 msgid "Waydroid setup did not complete. Check its status and try again."
+msgstr ""
+
+#: src/android.rs
+msgid "Starting Android and checking connectivity…"
 msgstr ""
 
 #: src/android.rs
@@ -104,6 +128,22 @@ msgstr ""
 
 #: src/android.rs
 msgid "Waydroid processed the APK request. Check the Android launcher for the app."
+msgstr ""
+
+#: src/android_setup.rs
+msgid "Waydroid could not save its initial language."
+msgstr ""
+
+#: src/android_setup.rs
+msgid "Check the connection on the desktop running Waydroid."
+msgstr ""
+
+#: src/android_setup.rs
+msgid "Android did not start in the selected language."
+msgstr ""
+
+#: src/android_setup.rs
+msgid "The firewall or Waydroid session changed. Check connectivity again."
 msgstr ""
 
 #: src/apps.rs
@@ -804,7 +844,15 @@ msgid "Include Google Play Store"
 msgstr ""
 
 #: data/settings.py
+msgid "Use the Linux display language"
+msgstr ""
+
+#: data/settings.py
 msgid "Google Play certification instructions"
+msgstr ""
+
+#: data/settings.py
+msgid "Waydroid networking help"
 msgstr ""
 
 #: data/settings.py
@@ -813,6 +861,18 @@ msgstr ""
 
 #: data/settings.py
 msgid "Open Android mode"
+msgstr ""
+
+#: data/settings.py
+msgid "Open Android language settings"
+msgstr ""
+
+#: data/settings.py
+msgid "Check Android connectivity"
+msgstr ""
+
+#: data/settings.py
+msgid "Set up Waydroid firewall rules…"
 msgstr ""
 
 #: data/settings.py
@@ -868,11 +928,71 @@ msgid "Waydroid is not installed."
 msgstr ""
 
 #: data/settings.py
+msgid "Android can reach the internet over IPv4, DNS and HTTPS."
+msgstr ""
+
+#: data/settings.py
+msgid "Linux could not reach the connectivity test. Check the host connection first."
+msgstr ""
+
+#: data/settings.py
+msgid "Start Android before checking its connection."
+msgstr ""
+
+#: data/settings.py
+msgid "Android has no IPv4 address."
+msgstr ""
+
+#: data/settings.py
+msgid "Android has an IPv4 address but could not resolve the test domain."
+msgstr ""
+
+#: data/settings.py
+msgid "Android has an IPv4 address but could not reach the HTTPS test."
+msgstr ""
+
+#: data/settings.py
+msgid "The Android connection could not be verified. You can run the check again."
+msgstr ""
+
+#: data/settings.py
+msgid "Linux display language could not be applied. Open Android language settings to choose it."
+msgstr ""
+
+#: data/settings.py
 msgid "Use existing Waydroid"
 msgstr ""
 
 #: data/settings.py
 msgid "Install Waydroid and add Android mode"
+msgstr ""
+
+#: data/settings.py
+msgid "Install Waydroid on Ubuntu?"
+msgstr ""
+
+#: data/settings.py
+msgid "If Ubuntu's configured repositories have no Waydroid package, KawaraWM will add the signed repository at repo.waydro.id. APT will also use it for future Waydroid updates."
+msgstr ""
+
+#: data/settings.py
+msgid "Install Waydroid"
+msgstr ""
+
+#: data/settings.py
+msgid "Allow Waydroid DHCP and DNS on waydroid0 and IPv4 forwarding through the current uplink. The rules are saved in UFW."
+msgstr ""
+
+#: data/settings.py
+msgid "Add a firewalld zone for waydroid0 with DHCP, DNS and outgoing IPv4 forwarding. Applying it reloads firewalld and clears runtime-only changes."
+msgstr ""
+
+#: data/settings.py
+msgid "Apply Waydroid firewall rules?"
+msgstr ""
+
+#: data/settings.py
+msgid "Apply rules"
 msgstr ""
 
 #: data/settings.py
@@ -960,6 +1080,14 @@ msgid "Drag a display to arrange it."
 msgstr ""
 
 #: data/settings.py
+msgid "Primary display"
+msgstr ""
+
+#: data/settings.py
+msgid "Game display"
+msgstr ""
+
+#: data/settings.py
 msgid "Use this display"
 msgstr ""
 
@@ -1001,6 +1129,14 @@ msgstr ""
 
 #: data/settings.py
 msgid "Keep"
+msgstr ""
+
+#: data/settings.py
+msgid "Automatic"
+msgstr ""
+
+#: data/settings.py
+msgid "{display} (unavailable)"
 msgstr ""
 
 #: data/settings.py

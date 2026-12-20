@@ -155,9 +155,12 @@ pub fn snapshot(config: &Config, page: &str, keyboard_available: bool) -> Value 
         "numlock": config.keyboard.numlock, "repeat_rate": config.keyboard.repeat_rate,
         "repeat_delay": config.keyboard.repeat_delay, "bindings": binding_list(config),
         "display_settings": config.commands.display_settings,
+        "primary_output": config.display.primary,
+        "game_output": config.game_mode.output,
         "restore_on_login": config.session.restore_on_login,
         "android_project": config.android_mode.project,
         "android_image_selection": true,
+        "android_language_selection": crate::android::has_linux_language(),
     })
 }
 
@@ -313,6 +316,15 @@ pub fn edit(
                 &mut document,
                 serde_json::from_value(v).map_err(|e| e.to_string())?,
             )?,
+            ("display", "primary_output" | "game_output") => {
+                let (section, field) = if key == "primary_output" {
+                    ("display", "primary")
+                } else {
+                    ("game_mode", "output")
+                };
+                let name = if v.is_null() { None } else { Some(string()?) };
+                set_text(update_table(&mut document, section)?, field, name);
+            }
             ("keyboard" | "shortcuts", "bindings") => {
                 let changes: Vec<(String, String)> =
                     serde_json::from_value(v).map_err(|e| e.to_string())?;
@@ -430,13 +442,16 @@ mod tests {
         assert!(matches!(
             setup(json!({"op": "android", "action": "add"})),
             Ok(Request::Android(AndroidRequest::Add {
-                image: Image::Vanilla
+                image: Image::Vanilla,
+                match_language: false,
+                allow_repository: false
             }))
         ));
         assert!(matches!(
             setup(json!({"op": "android", "action": "add", "image": "google_play"})),
             Ok(Request::Android(AndroidRequest::Add {
-                image: Image::GooglePlay
+                image: Image::GooglePlay,
+                ..
             }))
         ));
         assert!(setup(json!({"op": "android", "action": "add", "image": "custom"})).is_err());
@@ -503,6 +518,27 @@ mod tests {
         assert!(edit("", "display", changes, false)
             .unwrap_err()
             .contains("invalid mode"));
+    }
+
+    #[test]
+    fn display_targets_can_be_set_and_cleared_independently() {
+        let source = "[game_mode]\nproject = 7\napp_ids = [\"my-game*\"]\n";
+        let changes = BTreeMap::from([
+            ("primary_output".into(), json!("eDP-1")),
+            ("game_output".into(), json!("DP-1")),
+        ]);
+        let (updated, config) = edit(source, "display", changes, false).unwrap();
+        assert_eq!(config.display.primary.as_deref(), Some("eDP-1"));
+        assert_eq!(config.game_mode.output.as_deref(), Some("DP-1"));
+        assert_eq!(config.game_mode.project, 7);
+        assert!(config.game_mode.matches_game(Some("my-game-demo")));
+        assert!(!config.game_mode.matches_game(Some("steam_app_570")));
+        assert!(config.outputs.is_empty());
+
+        let changes = BTreeMap::from([("game_output".into(), Value::Null)]);
+        let (_, config) = edit(&updated, "display", changes, false).unwrap();
+        assert_eq!(config.display.primary.as_deref(), Some("eDP-1"));
+        assert_eq!(config.game_mode.output, None);
     }
 
     #[test]

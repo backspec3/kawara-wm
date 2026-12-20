@@ -124,6 +124,11 @@ const TOAST_WIDTH: i32 = 340;
 /// Launcher icons: 22 logical pixels at the panel's scale of two.
 const APP_ICON_PIXELS: u32 = 44;
 const BTN_LEFT: u32 = 0x110;
+
+/// The launcher's search field, in menu coordinates.
+const fn search_field(width: i32) -> (i32, i32, i32, i32) {
+    (10, 42, width - 20, 28)
+}
 const BTN_RIGHT: u32 = 0x111;
 const BTN_MIDDLE: u32 = 0x112;
 
@@ -145,6 +150,8 @@ pub enum Control {
     StartGameMode,
     RunPower(PowerAction),
     Cancel,
+    /// The launcher's search field: asks for keyboard focus on the menu.
+    FocusSearch,
     Launch(usize),
     LaunchElsewhere(usize),
     Previous,
@@ -701,6 +708,8 @@ struct Menu {
     dirty: bool,
     size: Point,
     volume_preview: Option<u8>,
+    /// The menu surface has keyboard focus, so typing goes into the search field.
+    focused: bool,
 }
 
 struct Popup {
@@ -1035,6 +1044,9 @@ impl Menu {
         let rows = self.rows(sources);
         let (first, visible) = self.page(rows.len());
         let mut controls = vec![((width - 44, 10, 32, 30), Control::Cancel)];
+        if self.kind == MenuKind::Apps {
+            controls.push((search_field(width), Control::FocusSearch));
+        }
         let header = self.header();
         for (row, index) in (first..(first + visible).min(rows.len())).enumerate() {
             if let Some(control) = rows[index]
@@ -1404,6 +1416,17 @@ impl Desktop {
         true
     }
 
+    /// Records whether the menu surface has this seat's keyboard focus.
+    fn set_menu_focused(&mut self, seat: &ObjectId, surface: &ObjectId, focused: bool) {
+        if let Some(popup) = self.popup.as_mut().filter(|popup| {
+            &popup.seat == seat && &popup.layer.surface.id() == surface && popup.focused != focused
+        }) {
+            popup.focused = focused;
+            popup.dirty = true;
+            self.manager.manage_dirty();
+        }
+    }
+
     pub fn menu_focus(&self, seat: &ObjectId) -> Option<&RiverShellSurfaceV1> {
         self.popup
             .as_ref()
@@ -1627,6 +1650,7 @@ impl Desktop {
                 dirty: true,
                 size: (0, 0),
                 volume_preview: None,
+                focused: false,
             },
         };
         let sources = self.sources();
@@ -2760,13 +2784,28 @@ fn draw_popup(font: &paint::Fonts, popup: &Menu, sources: &Sources) -> paint::Ca
                 18.0,
                 palette().ink,
             );
-            image.rounded((10, 42, width - 20, 28), 6, palette().panel);
+            let field = search_field(width);
+            if popup.focused {
+                image.rounded(field, 6, palette().accent);
+                image.rounded(
+                    (field.0 + 1, field.1 + 1, field.2 - 2, field.3 - 2),
+                    5,
+                    palette().panel,
+                );
+            } else {
+                image.rounded(field, 6, palette().panel);
+            }
             let (text, color) = if popup.query.is_empty() {
                 (tr("Search apps"), palette().muted)
             } else {
                 (popup.query.as_str(), palette().ink)
             };
             image.text(font, text, (19, 61, width - 16), 14.0, color);
+            if popup.focused {
+                let typed = paint::measure(font, &popup.query, 14.0).round() as i32;
+                let caret = (19 + typed).min(width - 18);
+                image.rect((caret, 48, 1, 16), palette().ink);
+            }
             if popup.results.is_empty() {
                 image.text(
                     font,
@@ -3332,6 +3371,12 @@ impl Dispatch<wl_keyboard::WlKeyboard, ObjectId> for Wm {
                     keymap.modifiers(mods_depressed, mods_latched, mods_locked, group);
                 }
             }
+            wl_keyboard::Event::Enter { surface, .. } => {
+                wm.desktop.set_menu_focused(id, &surface.id(), true);
+            }
+            wl_keyboard::Event::Leave { surface, .. } => {
+                wm.desktop.set_menu_focused(id, &surface.id(), false);
+            }
             wl_keyboard::Event::Key {
                 key,
                 state: WEnum::Value(wl_keyboard::KeyState::Pressed),
@@ -3732,6 +3777,7 @@ mod previews {
                 dirty: true,
                 size: (width, 0),
                 volume_preview: None,
+                focused: false,
             };
             let rows = popup.rows(&sources).len();
             popup.size.1 = match kind {

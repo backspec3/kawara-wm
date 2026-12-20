@@ -171,6 +171,7 @@ class Settings:
         self.display_index = 0
         self.display_updating = False
         self.display_reading = False
+        self.display_saving = False
         self.display_previous = None
         self.display_reverting = False
         self.display_countdown = None
@@ -331,17 +332,37 @@ class Settings:
         self.android_google_play = Gtk.CheckButton(label=tr("Include Google Play Store"), active=True)
         self.android_google_play.set_visible(False)
         page.append(self.android_google_play)
+        self.android_match_language = Gtk.CheckButton(label=tr("Use the Linux display language"), active=True)
+        self.android_match_language.set_visible(False)
+        page.append(self.android_match_language)
         self.android_certification = Gtk.LinkButton(
             label=tr("Google Play certification instructions"),
             uri="https://docs.waydro.id/faq/google-play-certification")
         self.android_certification.set_halign(Gtk.Align.START)
         self.android_certification.set_visible(False)
         page.append(self.android_certification)
+        self.android_network = Gtk.Label(xalign=0, wrap=True)
+        self.android_network.set_visible(False)
+        page.append(self.android_network)
+        self.android_network_guide = Gtk.LinkButton(
+            label=tr("Waydroid networking help"),
+            uri="https://docs.waydro.id/debugging/networking-issues")
+        self.android_network_guide.set_halign(Gtk.Align.START)
+        self.android_network_guide.set_visible(False)
+        page.append(self.android_network_guide)
+        self.android_language_warning = Gtk.Label(xalign=0, wrap=True)
+        self.android_language_warning.set_visible(False)
+        page.append(self.android_language_warning)
+        self.android_adds_repo = False
+        self.android_firewall = None
         self.android_buttons = {}
         for action, label, callback in [
             ("add", tr("Add Android mode"), self.add_android),
             ("open", tr("Open Android mode"), lambda: send("android", action="open")),
             ("open_windowed", tr("Open in a window"), lambda: send("android", action="open_windowed")),
+            ("open_language", tr("Open Android language settings"), lambda: send("android", action="open_language")),
+            ("check_network", tr("Check Android connectivity"), lambda: send("android", action="check_network")),
+            ("repair_network", tr("Set up Waydroid firewall rules…"), self.repair_android_network),
             ("install_apk", tr("Install APK…"), self.choose_apk),
             ("stop", tr("Stop Android"), lambda: send("android", action="stop")),
             ("change_image", tr("Switch to an image with Google Play…"), self.change_android_image),
@@ -370,6 +391,8 @@ class Settings:
         elsewhere = status.get("elsewhere", False)
         here = status.get("here", False)
         automatic = status.get("automatic", False)
+        self.android_adds_repo = status.get("adds_repository", False)
+        self.android_firewall = status.get("firewall")
         image = status.get("image")
         if elsewhere:
             summary = tr("Waydroid is running on another desktop.")
@@ -395,7 +418,37 @@ class Settings:
         self.android_google_play.set_visible(
             bool(self.initial.get("android_image_selection") and automatic and not ready))
         self.android_google_play.set_sensitive(not busy)
+        self.android_match_language.set_visible(
+            bool(self.initial.get("android_language_selection") and automatic and not ready))
+        self.android_match_language.set_sensitive(not busy)
         self.android_certification.set_visible(image == "google_play")
+        network = status.get("network")
+        if network == "online":
+            network_note = tr("Android can reach the internet over IPv4, DNS and HTTPS.")
+        elif network == "host_unreachable":
+            network_note = tr("Linux could not reach the connectivity test. Check the host connection first.")
+        elif network == "android_not_running":
+            network_note = tr("Start Android before checking its connection.")
+        elif network == "no_address":
+            network_note = tr("Android has no IPv4 address.")
+        elif network == "dns":
+            network_note = tr("Android has an IPv4 address but could not resolve the test domain.")
+        elif network == "https":
+            network_note = tr("Android has an IPv4 address but could not reach the HTTPS test.")
+        elif network == "unknown":
+            network_note = tr("The Android connection could not be verified. You can run the check again.")
+        else:
+            network_note = ""
+        self.android_network.set_label(network_note)
+        self.android_network.set_visible(enabled and bool(network_note))
+        self.android_network_guide.set_visible(
+            enabled and network not in (None, "online", "android_not_running"))
+        language_error = status.get("language_error")
+        self.android_language_warning.set_visible(enabled and bool(language_error))
+        if language_error:
+            self.android_language_warning.set_label(
+                tr("Linux display language could not be applied. Open Android language settings to choose it.") +
+                "\n" + language_error)
         if ready:
             add_label = tr("Use existing Waydroid")
         elif setup == "missing":
@@ -409,6 +462,9 @@ class Settings:
             "add": (ready and not enabled) or (bool(automatic) and not ready),
             "open": enabled,
             "open_windowed": enabled and state.get("windowed_supported", False),
+            "open_language": enabled and ready,
+            "check_network": enabled and ready and status.get("can_check_network", False),
+            "repair_network": enabled and bool(self.android_firewall),
             "install_apk": enabled,
             "stop": enabled,
             "change_image": bool(status.get("can_change_image")),
@@ -420,6 +476,9 @@ class Settings:
             allowed = {
                 "open": state["active"] or (not elsewhere and (ready or setup is None)),
                 "open_windowed": not elsewhere and (ready or setup is None),
+                "open_language": not elsewhere,
+                "check_network": here,
+                "repair_network": here,
                 "install_apk": here,
                 "stop": here,
                 "change_image": not (here or elsewhere),
@@ -430,24 +489,51 @@ class Settings:
             self.android_project.set_value(state["project"])
 
     def add_android(self):
-        if self.android_google_play.get_visible() and self.android_google_play.get_active():
-            send("android", action="add", image="google_play")
+        image = ("google_play" if self.android_google_play.get_visible()
+                 and self.android_google_play.get_active() else "vanilla")
+        match_language = (self.android_match_language.get_visible()
+                          and self.android_match_language.get_active())
+        adds_repository = self.android_adds_repo
+
+        def install():
+            send("android", action="add", image=image,
+                 match_language=match_language, allow_repository=adds_repository)
+
+        if adds_repository:
+            self.confirm_android(
+                tr("Install Waydroid on Ubuntu?"),
+                tr("If Ubuntu's configured repositories have no Waydroid package, KawaraWM will add the signed repository at repo.waydro.id. APT will also use it for future Waydroid updates."),
+                tr("Install Waydroid"), install)
         else:
-            send("android", action="add")
+            install()
+
+    def repair_android_network(self):
+        firewall = self.android_firewall
+        if firewall == "ufw":
+            details = tr("Allow Waydroid DHCP and DNS on waydroid0 and IPv4 forwarding through the current uplink. The rules are saved in UFW.")
+        else:
+            details = tr("Add a firewalld zone for waydroid0 with DHCP, DNS and outgoing IPv4 forwarding. Applying it reloads firewalld and clears runtime-only changes.")
+        self.confirm_android(
+            tr("Apply Waydroid firewall rules?"), details, tr("Apply rules"),
+            lambda: send("android", action="repair_network", firewall=firewall))
 
     def change_android_image(self):
+        self.confirm_android(
+            tr("Switch to an image with Google Play?"),
+            tr("This replaces the Android system image. Back up any important Android data before continuing. In Waydroid's setup window, choose Android with Google Apps."),
+            tr("Open Waydroid setup"), lambda: send("android", action="change_image"))
+
+    def confirm_android(self, title, details, accept, callback):
         dialog = Gtk.MessageDialog(
-            transient_for=self.window, modal=True,
-            text=tr("Switch to an image with Google Play?"),
-            secondary_text=tr("This replaces the Android system image. Back up any important Android data before continuing. In Waydroid's setup window, choose Android with Google Apps."))
+            transient_for=self.window, modal=True, text=title, secondary_text=details)
         dialog.add_button(tr("Cancel"), Gtk.ResponseType.CANCEL)
-        dialog.add_button(tr("Open Waydroid setup"), Gtk.ResponseType.ACCEPT)
+        dialog.add_button(accept, Gtk.ResponseType.ACCEPT)
         dialog.set_default_response(Gtk.ResponseType.CANCEL)
 
         def response(dialog, response_id):
             dialog.destroy()
             if response_id == Gtk.ResponseType.ACCEPT:
-                send("android", action="change_image")
+                callback()
 
         dialog.connect("response", response)
         dialog.present()
@@ -550,6 +636,14 @@ class Settings:
         page.append(frame)
         page.append(Gtk.Label(label=tr("Drag a display to arrange it."), xalign=0,
                               css_classes=["dim-label"]))
+        self.display_targets = {}
+        for key, title in (("primary_output", tr("Primary display")),
+                           ("game_output", tr("Game display"))):
+            if key in self.initial:
+                combo = Gtk.ComboBoxText()
+                self.display_targets[key] = combo
+                self.labeled(page, title, combo)
+        self.refresh_display_targets(self.initial)
         self.display_select = Gtk.ComboBoxText()
         self.display_select.connect("changed", self.select_display)
         self.labeled(page, tr("Display"), self.display_select)
@@ -596,7 +690,26 @@ class Settings:
         self.show_display_controls()
 
     def display_dirty(self):
-        return self.displays != self.display_live
+        return self.displays != self.display_live or bool(self.display_target_changes())
+
+    def display_target_changes(self):
+        return {key: combo.get_active_id() or None
+                for key, combo in self.display_targets.items()
+                if (combo.get_active_id() or None) != self.initial.get(key)}
+
+    def refresh_display_targets(self, values=None):
+        enabled = [display for display in self.displays if display["enabled"]]
+        names = {display["name"] for display in enabled}
+        for key, combo in self.display_targets.items():
+            selected = (combo.get_active_id() if values is None else values.get(key)) or ""
+            combo.remove_all()
+            combo.append("", tr("Automatic"))
+            for display in enabled:
+                name, description = display["name"], display["description"]
+                combo.append(name, f"{name} — {description}" if description else name)
+            if selected and selected not in names:
+                combo.append(selected, tr("{display} (unavailable)").format(display=selected))
+            combo.set_active_id(selected)
 
     def refresh_displays(self):
         if self.display_reading:
@@ -626,6 +739,7 @@ class Settings:
             label = display["name"] + (f" — {display['description']}" if display["description"] else "")
             self.display_select.append(display["name"], label)
         self.display_updating = False
+        self.refresh_display_targets()
         self.show_display_controls()
         if error:
             self.status["display"].set_label(error)
@@ -635,7 +749,8 @@ class Settings:
         display = self.displays[self.display_index] if self.displays else None
         for widget in self.display_controls:
             widget.set_sensitive(display is not None)
-        self.apply_buttons["display"].set_sensitive(display is not None)
+        self.apply_buttons["display"].set_sensitive(
+            not self.display_saving and (display is not None or bool(self.display_targets)))
         self.display_area.queue_draw()
         if display is None:
             return
@@ -678,6 +793,7 @@ class Settings:
             display[field] = widget.get_value_as_int()
         self.status["display"].set_label("")
         if field == "enabled":
+            self.refresh_display_targets()
             self.show_display_controls()
         self.display_area.queue_draw()
 
@@ -772,40 +888,56 @@ class Settings:
         subprocess.Popen(["sh", "-c", command], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, start_new_session=True)
 
-    def send_displays(self, displays):
-        self.apply_buttons["display"].set_sensitive(False)
-        send("apply", page="display", changes={"outputs": [display_change(d) for d in displays]})
+    def send_displays(self, changes):
+        self.display_saving = True
+        for combo in self.display_targets.values():
+            combo.set_sensitive(False)
+        self.show_display_controls()
+        send("apply", page="display", changes=changes)
 
     def apply_displays(self):
+        if self.display_saving:
+            return
         if self.display_countdown is not None:
             self.keep_displays()
-        if not any(display["enabled"] for display in self.displays):
-            self.status["display"].set_label(tr("At least one display must stay on"))
-            return
-        shown = [display for display in self.displays if display["enabled"]]
-        left = min(display["x"] for display in shown)
-        top = min(display["y"] for display in shown)
-        for display in self.displays:
-            # Keep the desktop's top-left corner at 0,0.
-            display["x"] -= left
-            display["y"] -= top
+        changes = self.display_target_changes()
+        if self.displays != self.display_live:
+            shown = [display for display in self.displays if display["enabled"]]
+            if not shown:
+                self.status["display"].set_label(tr("At least one display must stay on"))
+                return
+            left = min(display["x"] for display in shown)
+            top = min(display["y"] for display in shown)
+            for display in self.displays:
+                # Keep the desktop's top-left corner at 0,0.
+                display["x"] -= left
+                display["y"] -= top
         live = {display["name"]: display for display in self.display_live}
         changed = [display for display in self.displays
                    if any(display[key] != live.get(display["name"], {}).get(key) for key in DISPLAY_FIELDS)]
-        if not changed:
+        if changed:
+            self.display_previous = {key: self.initial.get(key) for key in changes}
+            self.display_previous["outputs"] = [
+                display_change(live[display["name"]]) for display in changed if display["name"] in live]
+            changes["outputs"] = [display_change(display) for display in changed]
+        if not changes:
             self.show_display_controls()
             self.status["display"].set_label(tr("No changes"))
             return
-        self.display_previous = [dict(live[display["name"]]) for display in changed if display["name"] in live]
-        self.send_displays(changed)
+        self.send_displays(changes)
 
     def display_response(self, response):
+        self.display_saving = False
+        for combo in self.display_targets.values():
+            combo.set_sensitive(True)
+        self.show_display_controls()
         reverting, self.display_reverting = self.display_reverting, False
         if not response.get("saved"):
             # Keep the edits so they can be corrected; the window manager restored the file.
             self.display_previous = None
             return
         if reverting:
+            self.refresh_display_targets(self.initial)
             self.status["display"].set_label(tr("Reverted to the previous display settings"))
         elif self.display_previous:
             self.display_countdown = KEEP_SECONDS
@@ -813,8 +945,9 @@ class Settings:
             self.status["display"].set_label(tr("Keep these display settings?"))
             self.tick_display_countdown()
             self.display_timer = GLib.timeout_add_seconds(1, self.tick_display_countdown)
-        # wlr-randr has applied the change; show what the displays now use.
-        GLib.timeout_add(600, lambda: self.refresh_displays() and False)
+        if reverting or self.display_previous:
+            # wlr-randr has applied the change; show what the displays now use.
+            GLib.timeout_add(600, lambda: self.refresh_displays() and False)
 
     def tick_display_countdown(self):
         if self.display_countdown <= 0:

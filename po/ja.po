@@ -23,6 +23,18 @@ msgid "Opening Android…"
 msgstr "Android を起動中…"
 
 #: src/android.rs
+msgid "Opening Android language settings…"
+msgstr "Android の言語設定を開いています…"
+
+#: src/android.rs
+msgid "Checking Android connectivity…"
+msgstr "Android のネットワーク接続を確認中…"
+
+#: src/android.rs
+msgid "Updating Waydroid firewall rules…"
+msgstr "Waydroid のファイアウォールルールを更新中…"
+
+#: src/android.rs
 msgid "Stopping Android…"
 msgstr "Android を停止中…"
 
@@ -47,6 +59,14 @@ msgid "Set up Waydroid using your distribution's instructions, then check again.
 msgstr "お使いのディストリビューションの手順で Waydroid を設定し、再確認してください。"
 
 #: src/android.rs
+msgid "Confirm the Waydroid repository before installing."
+msgstr "インストール前に Waydroid リポジトリの追加を確認してください。"
+
+#: src/android.rs
+msgid "Preparing the Waydroid package repository…"
+msgstr "Waydroid のパッケージリポジトリを準備中…"
+
+#: src/android.rs
 msgid "Installing Waydroid…"
 msgstr "Waydroid をインストール中…"
 
@@ -57,6 +77,10 @@ msgstr "Android イメージを準備中…"
 #: src/android.rs
 msgid "Waydroid setup did not complete. Check its status and try again."
 msgstr "Waydroid のセットアップが完了しませんでした。状態を確認してから、もう一度お試しください。"
+
+#: src/android.rs
+msgid "Starting Android and checking connectivity…"
+msgstr "Android を起動し、ネットワーク接続を確認中…"
 
 #: src/android.rs
 msgid "Stop Android before changing its image in Waydroid."
@@ -105,6 +129,22 @@ msgstr "Android モードの準備ができました。"
 #: src/android.rs
 msgid "Waydroid processed the APK request. Check the Android launcher for the app."
 msgstr "Waydroid への APK 送信が完了しました。Android のランチャーでアプリを確認してください。"
+
+#: src/android_setup.rs
+msgid "Waydroid could not save its initial language."
+msgstr "Waydroid が初期言語を保存できませんでした。"
+
+#: src/android_setup.rs
+msgid "Check the connection on the desktop running Waydroid."
+msgstr "Waydroid が動いているデスクトップで接続を確認してください。"
+
+#: src/android_setup.rs
+msgid "Android did not start in the selected language."
+msgstr "Android は選択した言語で起動しませんでした。"
+
+#: src/android_setup.rs
+msgid "The firewall or Waydroid session changed. Check connectivity again."
+msgstr "ファイアウォールまたは Waydroid のセッション状態が変わりました。接続を再確認してください。"
 
 #: src/apps.rs
 msgid "Terminal"
@@ -804,8 +844,16 @@ msgid "Include Google Play Store"
 msgstr "Google Play ストアを含める"
 
 #: data/settings.py
+msgid "Use the Linux display language"
+msgstr "Linux と同じ表示言語を使う"
+
+#: data/settings.py
 msgid "Google Play certification instructions"
 msgstr "Google Play の認証手順"
+
+#: data/settings.py
+msgid "Waydroid networking help"
+msgstr "Waydroid のネットワーク設定ガイド"
 
 #: data/settings.py
 msgid "Add Android mode"
@@ -814,6 +862,18 @@ msgstr "Android モードを追加"
 #: data/settings.py
 msgid "Open Android mode"
 msgstr "Android モードを開く"
+
+#: data/settings.py
+msgid "Open Android language settings"
+msgstr "Android の言語設定を開く"
+
+#: data/settings.py
+msgid "Check Android connectivity"
+msgstr "Android の接続を確認"
+
+#: data/settings.py
+msgid "Set up Waydroid firewall rules…"
+msgstr "Waydroid の通信を許可…"
 
 #: data/settings.py
 msgid "Install APK…"
@@ -868,12 +928,72 @@ msgid "Waydroid is not installed."
 msgstr "Waydroid がインストールされていません。"
 
 #: data/settings.py
+msgid "Android can reach the internet over IPv4, DNS and HTTPS."
+msgstr "Android の IPv4 アドレス取得、DNS 名前解決、HTTPS 接続を確認しました。"
+
+#: data/settings.py
+msgid "Linux could not reach the connectivity test. Check the host connection first."
+msgstr "Linux から接続テスト先に到達できません。まず Linux 側のネットワーク接続を確認してください。"
+
+#: data/settings.py
+msgid "Start Android before checking its connection."
+msgstr "接続を確認するには Android を起動してください。"
+
+#: data/settings.py
+msgid "Android has no IPv4 address."
+msgstr "Android が IPv4 アドレスを取得できていません。"
+
+#: data/settings.py
+msgid "Android has an IPv4 address but could not resolve the test domain."
+msgstr "Android は IPv4 アドレスを取得済みですが、接続テスト先の名前を解決できません。"
+
+#: data/settings.py
+msgid "Android has an IPv4 address but could not reach the HTTPS test."
+msgstr "Android は IPv4 アドレスを取得済みですが、HTTPS の接続テストに失敗しました。"
+
+#: data/settings.py
+msgid "The Android connection could not be verified. You can run the check again."
+msgstr "Android の接続を確認できませんでした。再確認できます。"
+
+#: data/settings.py
+msgid "Linux display language could not be applied. Open Android language settings to choose it."
+msgstr "Linux の表示言語を反映できませんでした。Android の言語設定から選べます。"
+
+#: data/settings.py
 msgid "Use existing Waydroid"
 msgstr "既存の Waydroid を使う"
 
 #: data/settings.py
 msgid "Install Waydroid and add Android mode"
 msgstr "Waydroid をインストールして Android モードを追加"
+
+#: data/settings.py
+msgid "Install Waydroid on Ubuntu?"
+msgstr "Ubuntu に Waydroid をインストールしますか？"
+
+#: data/settings.py
+msgid "If Ubuntu's configured repositories have no Waydroid package, KawaraWM will add the signed repository at repo.waydro.id. APT will also use it for future Waydroid updates."
+msgstr "設定済みの Ubuntu リポジトリに Waydroid がない場合は、署名付きの公式リポジトリ repo.waydro.id を追加します。今後の Waydroid の更新にも使われます。"
+
+#: data/settings.py
+msgid "Install Waydroid"
+msgstr "Waydroid をインストール"
+
+#: data/settings.py
+msgid "Allow Waydroid DHCP and DNS on waydroid0 and IPv4 forwarding through the current uplink. The rules are saved in UFW."
+msgstr "waydroid0 上の DHCP と DNS、および現在の上流インターフェースへの IPv4 転送を許可します。ルールは UFW に保存されます。"
+
+#: data/settings.py
+msgid "Add a firewalld zone for waydroid0 with DHCP, DNS and outgoing IPv4 forwarding. Applying it reloads firewalld and clears runtime-only changes."
+msgstr "waydroid0 専用の firewalld ゾーンを追加し、DHCP、DNS、外向きの IPv4 転送を許可します。適用時に firewalld を再読み込みし、実行時のみの変更は破棄されます。"
+
+#: data/settings.py
+msgid "Apply Waydroid firewall rules?"
+msgstr "Waydroid のファイアウォールルールを適用しますか？"
+
+#: data/settings.py
+msgid "Apply rules"
+msgstr "ルールを適用"
 
 #: data/settings.py
 msgid "Switch to an image with Google Play?"
@@ -960,6 +1080,14 @@ msgid "Drag a display to arrange it."
 msgstr "ディスプレイをドラッグして配置します。"
 
 #: data/settings.py
+msgid "Primary display"
+msgstr "プライマリーディスプレイ"
+
+#: data/settings.py
+msgid "Game display"
+msgstr "ゲームの起動先"
+
+#: data/settings.py
 msgid "Use this display"
 msgstr "このディスプレイを使う"
 
@@ -1002,6 +1130,14 @@ msgstr "元に戻す"
 #: data/settings.py
 msgid "Keep"
 msgstr "維持する"
+
+#: data/settings.py
+msgid "Automatic"
+msgstr "自動"
+
+#: data/settings.py
+msgid "{display} (unavailable)"
+msgstr "{display}（使用できません）"
 
 #: data/settings.py
 msgid "(recommended)"

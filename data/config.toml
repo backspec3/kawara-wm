@@ -59,8 +59,13 @@
 # end = "06:30"
 # temperature = 4000
 
+[display]
+# primary = "eDP-1"        # default display for new windows
+
 [game_mode]
 # project = 9              # the project that holds and shows games
+# output = "DP-1"          # display for new game windows
+# app_ids = ["steam_app_*", "gamescope*"] # game windows that use this display
 # keep = ["steam", "steam_app_*", "gamescope*", "heroic", "com.heroicgameslauncher.hgl", "lutris", "net.lutris.Lutris"]
 #                          # windows game mode leaves open (app_id; * is a wildcard)
 # steam_rules = true       # Steam games go to the game project; small Steam windows float

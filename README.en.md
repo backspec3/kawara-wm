@@ -218,16 +218,20 @@ Steam game windows (`steam_app_*`) go to the game project even outside game mode
 
 ## Android mode
 
-Open **Settings → Android** and choose **Install Waydroid and add Android mode** to install both Waydroid and the Android image after administrator authentication. This is available on CachyOS and other Arch-based distributions, regular Fedora, and Debian or Ubuntu systems with Waydroid available in a configured repository. Choose **Use existing Waydroid** to link an initialized installation. On Bazzite, the settings page links to the host setup instructions.
+Open **Settings → Android** and choose **Install Waydroid and add Android mode** to install both Waydroid and the Android image after administrator authentication. This is available on CachyOS and other Arch-based distributions, regular Fedora, and Debian or Ubuntu systems with Waydroid available in a configured repository. On **Ubuntu 22.04, 24.04 and 26.04 LTS**, the installer can add the signed Waydroid repository after confirmation if APT cannot find a package. Choose **Use existing Waydroid** to link an initialized installation. On Fedora Atomic and Bazzite, set up Waydroid on the Linux host. [Waydroid installation instructions](https://docs.waydro.id/usage/install-on-desktops)
 
 Once setup is complete, the Android icon appears beside the gamepad on the panel.
 
-- **Left-click** to show the Android home screen on its dedicated project (8 by default). Click again to return to your previous project. If Android was open alongside Linux apps, its window returns with you.
+- **Left-click** to show the Android home screen on its dedicated project (8 by default). Click again to return to the project you were using. If Android was open as a regular window, it returns to the project where it was previously placed.
 - **Right-click → Open in a window** to show the Android home screen alongside Linux apps in the active project. From the dedicated view, this moves the Android window back to your previous project. This action is also available under **Settings → Android**.
+- To **move to another project**, right-click Waydroid’s task in the panel and choose the destination, or focus Waydroid and press **Super + Alt + Shift + 1–9**. If you send it from the dedicated view, it appears as a regular window in the destination project.
+- To **move to another monitor**, use **Alt + left-drag** and release the window on the destination monitor. The dedicated view stays active, and maximized or fullscreen windows fit the destination monitor. If you release a maximized or fullscreen window on the same monitor, it returns to its original position and size. **Super + Alt + M** also sends the window to the next monitor. Use **Alt + Shift + left-drag** to resize a floating window.
 
 Switching views keeps your Linux apps and Android session running. You can also toggle the dedicated view from the notification center or assign a shortcut such as `"Super+Alt+A" = "android-mode"` under `[bindings]`. The Android settings page can stop Android or disable KawaraWM integration.
 
-Install apps from the Android **Play Store** or select a local package in **Settings → Android → Install APK…** while Android is running. During initial setup, select **Include Google Play Store**. To change an existing standard image, stop Android, choose **Switch to an image with Google Play…**, then select **Android with Google Apps** in Waydroid's setup window. The settings page links to the official instructions if Google Play asks you to certify the device. [Waydroid's Play Protect certification instructions](https://docs.waydro.id/faq/google-play-certification)
+Initial setup selects **Include Google Play Store** and, when the Linux locale is available, **Use the Linux display language**. Choose **Open Android language settings** to change the language later. Install apps from the Android **Play Store** or select a local package in **Settings → Android → Install APK…** while Android is running. To change an existing standard image, stop Android, choose **Switch to an image with Google Play…**, then select **Android with Google Apps** in Waydroid's setup window. The settings page links to the official instructions if Google Play asks you to certify the device. [Waydroid's Play Protect certification instructions](https://docs.waydro.id/faq/google-play-certification)
+
+Setup checks Android's IPv4 address, DNS resolution and external HTTPS after the first boot. Use **Check Android connectivity** to repeat the check. When Linux can reach the test endpoint and Android cannot, **Set up Waydroid firewall rules…** is available on hosts using UFW or firewalld. Review and confirm the rules to save them and run the check again. [Waydroid networking help](https://docs.waydro.id/debugging/networking-issues)
 
 A nested River session on Bazzite with Distrobox requires the host to be able to connect to River's Wayland socket. See the [Android mode design](docs/android-mode.md) for platform details.
 
@@ -293,6 +297,7 @@ The gear on the panel or **Super+,** opens **KawaraWM Settings**. Right-clicking
 
 - **Wallpaper**: choose a PNG or JPEG and how it is shown, and preview it on the desktop. **Apply** saves it; a preview alone is undone when the window closes. The page also chooses dark or light colors for the panel and menus.
 - **Display**: also opens from **Display settings…** in the notification center. Drag the connected displays in the preview to arrange them, and change resolution and refresh rate, scale, rotation, position, and whether each display is on. **Apply** saves them to `[[output]]` in the configuration and applies every display at once with `wlr-randr`. Unless you press **Keep** within 15 seconds, the previous settings come back. **Advanced display settings…** opens `display_settings` from `[commands]` (`wdisplays` by default).
+  - **Primary display** is the default for new windows. **Game display** applies with game mode on or off. It matches `steam_app_*` and `gamescope*` windows by default. Add other games to `app_ids` in `[game_mode]`. **Automatic** and unavailable displays fall back to normal window placement. A matching `[[rule]]` with an `output` takes precedence.
 - **Font**: pick the typeface for the panel and launcher from the installed fonts. The preview shows Japanese as well.
 - **Sound**: changes to the output and input devices, volume and mute take effect immediately. **Open detailed sound settings…** opens `pavucontrol`.
 - **Keyboard**: edit layouts, Num Lock and key repeat. Input device settings need a River 0.5 release that supports them.
@@ -311,7 +316,8 @@ Main sections:
 | `[touchpad]`, `[mouse]` | Tap, natural scrolling, disable while typing, acceleration, click method, scroll speed |
 | `[idle]` | Seconds until locking and until the screen turns off, locking before suspend |
 | `[night_light]` | Night light hours and color temperature |
-| `[game_mode]` | The game project, windows game mode keeps open, Steam rules |
+| `[display]` | The primary display (`primary`) |
+| `[game_mode]` | The game project, game display (`output`), matching app IDs (`app_ids`), windows game mode keeps open, Steam rules |
 | `[android_mode]` | Waydroid integration and the Android project |
 | `[session]` | Whether the previous session's windows open again at login (`restore_on_login`) |
 | `[commands]` | Lock, polkit agent, display settings, screenshot folder, backlight |
